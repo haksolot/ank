@@ -253,6 +253,13 @@ pub fn run(
         }
     };
 
+    // The claim is asked for again before the file is touched: the verifiers
+    // ran long enough for the lease to lapse and the task to be taken, and a
+    // task another agent now holds is theirs to finish, not this one's to
+    // write done under them (#863). The object answered is the witness of the
+    // swap below, so the completion lands only on the claim asked about here.
+    let witness = claim::still_held_by(&repo.corpus, &id, identity, Some(&held.object))?;
+
     // Durable state first, the ref second. A file written and a ref left behind
     // is recoverable by re-running; a ref moved to completed over a file that
     // never took would hide a task nobody can pick up again.
@@ -276,7 +283,7 @@ pub fn run(
     // closing one having been born in the archive (ADR-302efb9c5e40).
     crate::entries::archive_about(&store, &finished)?;
 
-    let (completed, sync) = claim::complete(&repo.corpus, &id, identity)?;
+    let (completed, sync) = claim::complete_from(&repo.corpus, &id, identity, &witness)?;
     // A completion that did not reach the remote closes the window it exists
     // for in this clone only (§7). On standard error, beside the constraint
     // drift warning and for the same reason: it is not the answer, and `done

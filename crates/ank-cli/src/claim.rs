@@ -2283,9 +2283,21 @@ pub fn acquire_seeing(
 /// would tell the other clones nothing, which is exactly the window it exists
 /// to close.
 pub fn complete(cwd: &Path, id: &EntityId, identity: &str) -> Result<(CompletedRecord, Sync)> {
+    let witness = still_held_by(cwd, id, identity, None)?;
+    complete_from(cwd, id, identity, &witness)
+}
+
+/// [`complete`] with the witness already in hand: the object
+/// [`still_held_by`] answered, so that `done`, which asks before it writes
+/// the task file, does not ask a second time at the swap.
+pub fn complete_from(
+    cwd: &Path,
+    id: &EntityId,
+    identity: &str,
+    witness: &str,
+) -> Result<(CompletedRecord, Sync)> {
     let commit = git::run(cwd, &["rev-parse", "HEAD"])?;
     let branch = git::current_branch(cwd)?;
-    let witness = current_object(cwd, &claim_ref(id))?;
     let record = CompletedRecord {
         task: id.to_string(),
         commit,
@@ -2293,12 +2305,7 @@ pub fn complete(cwd: &Path, id: &EntityId, identity: &str) -> Result<(CompletedR
         identity: identity.to_string(),
         completed: now_utc(),
     };
-    match put(
-        cwd,
-        id,
-        &Record::Completed(record.clone()),
-        witness.as_deref(),
-    )? {
+    match put(cwd, id, &Record::Completed(record.clone()), Some(witness))? {
         Written {
             cas: Cas::Won,
             sync,
@@ -2375,6 +2382,43 @@ fn blocker_finished_elsewhere(
         format!("{task} is blocked by {blocker}, {where_}, not merged here yet"),
     )
     .with_hint(other_task_hint(other_ready))
+}
+
+/// The object of the claim `identity` still holds on `id`, or the refusal
+/// naming whoever the ref names instead.
+///
+/// **The witness of a completion is a claim of the completer's, never
+/// whatever the ref carries** (#863). `done` runs its verifiers between the
+/// read it starts from and the completion it ends on, and a lease can lapse
+/// and be taken in that minute. A witness taken from a fresh read made the
+/// new holder's record the expected value: the swap won, and their live claim
+/// was replaced by a completion of work they now own. The holder is what is
+/// compared, not the object: a renewal by the holder -- by working, from
+/// another shell, while the suite runs (ADR-0bb7) -- rewrites the record and
+/// is still the same claim.
+///
+/// **One `rev-parse` when nothing moved** (ADR-cc65f1388a71). `read_before` is
+/// the object a caller already read and found to be this identity's claim:
+/// the ref still pointing there is the answer, and the record is parsed again
+/// only when the ref has moved since.
+pub fn still_held_by(
+    cwd: &Path,
+    id: &EntityId,
+    identity: &str,
+    read_before: Option<&str>,
+) -> Result<String> {
+    if let Some(before) = read_before {
+        if current_object(cwd, &claim_ref(id))?.as_deref() == Some(before) {
+            return Ok(before.to_string());
+        }
+    }
+    match read(cwd, id)? {
+        Some(Held {
+            object,
+            record: Record::Claim(c),
+        }) if c.holder == identity => Ok(object),
+        _ => Err(taken_over_since(cwd, id)?),
+    }
 }
 
 /// Who holds it now, for a caller whose compare-and-swap lost.
