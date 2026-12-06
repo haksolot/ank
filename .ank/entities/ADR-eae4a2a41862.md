@@ -5,7 +5,7 @@ slug: ank-is-one-executable-with-a-frozen-surface-the
 title: Ank is one executable with a frozen surface, and the surface gains recall
 created: 2026-12-06T11:48:50Z
 author: haksolot@vmi3223161
-status: proposed
+status: accepted
 scope:
   - Cargo.toml
   - crates/ank-contract/src/verbs.rs
@@ -13,8 +13,13 @@ scope:
 constraint: |
   The surface of ank is one executable, the verbs ank help prints at the commit that ratifies this decision, ank hooks with install, remove, run and status, ank reject, ank recall, and the flag --peers on status, find, context and check. A verb, a workspace crate, a protocol, a reader, a background process, or a mechanism that reads or writes across corpora is added by a supersession of this decision and never beside it, and the superseding document names which of the four properties the addition serves: a perimeter that is a path confronted with the tree, a rule that is an entity anchored by hash and served by scope, a close the tool measures by running the declared verifiers, and a corpus that lives whole in the clone with no service, token or network between an agent and it. ank hooks serves the second: it installs, removes and runs the entries an agent harness calls at its own events, and status says which are installed and which guard levels are in force, writing nothing. ank reject serves the second: a proposal that will never bind ends anchored like one that does. --peers serves the second too: status, find and context add each declared peer's answer, read-only at its default branch and addressed <id>@<peer>, claims included; check --peers makes a declared peer that cannot be read a fault rather than a signal. ank recall serves the fourth: it ranks what the corpus already holds for a question put in words, from the derived index and from nothing else, and writes nothing. What exists today (mcp, tui, watch, peers, update, hooks) stays as its own decisions state it and gains no verb, subcommand or crate without that supersession.
 supersedes: ADR-89c1e7146fe5
+ratified: fc03d759bb4e
+anchor: 376df3267373dc41e7cb0d7a2a09d8aa8426d4f1
+verified:
+  - by: haksolot@vmi3223161
+    at: 2026-12-06T13:53:08Z
 schema: 4
-version: 3
+version: 4
 ---
 
 Supersedes ADR-89c1e7146fe5, whose text is carried forward whole; one thing changes, named as that decision requires.
