@@ -5,7 +5,7 @@ slug: ank-is-one-executable-with-a-frozen-surface-the
 title: Ank is one executable with a frozen surface, and the surface gains recall
 created: 2026-12-06T11:48:50Z
 author: haksolot@vmi3223161
-status: accepted
+status: superseded
 scope:
   - Cargo.toml
   - crates/ank-contract/src/verbs.rs
@@ -19,7 +19,7 @@ verified:
   - by: haksolot@vmi3223161
     at: 2026-12-06T13:53:08Z
 schema: 4
-version: 4
+version: 5
 ---
 
 Supersedes ADR-89c1e7146fe5, whose text is carried forward whole; one thing changes, named as that decision requires.

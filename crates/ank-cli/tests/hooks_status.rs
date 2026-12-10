@@ -1,4 +1,4 @@
-//! `ank hooks status`, through the binary (ADR-eae4a2a41862, ADR-43cbb20dcbf1,
+//! `ank hooks status`, through the binary (ADR-67f7abf3657e, ADR-43cbb20dcbf1,
 //! ADR-b108b24202ed, TASK-e74920bd2d0f).
 //!
 //! What it answers: for every agent `install` knows, whether its entries are in

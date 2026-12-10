@@ -1,5 +1,5 @@
 //! `ank hooks install claude` and `ank hooks remove claude`, through the binary
-//! (ADR-eae4a2a41862, ADR-43cbb20dcbf1, TASK-f248037e8bab).
+//! (ADR-67f7abf3657e, ADR-43cbb20dcbf1, TASK-f248037e8bab).
 //!
 //! The file is Claude Code's own `settings.json`, which its owner edits by hand
 //! and other tools write into, so what is measured is bytes: every foreign byte

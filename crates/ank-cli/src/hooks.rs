@@ -1,6 +1,6 @@
 //! `hooks`: the entries an agent harness calls at its own events, installed
 //! into that harness's user-level configuration, taken out again, and answered
-//! (ADR-eae4a2a41862, ADR-43cbb20dcbf1).
+//! (ADR-67f7abf3657e, ADR-43cbb20dcbf1).
 //!
 //! **The binary is the handler.** What `install` writes is an entry whose
 //! command runs this executable, by its absolute path, as `hooks run <agent>
@@ -193,7 +193,7 @@ struct GuardState {
     ignored: Option<String>,
 }
 
-/// `hooks status` (ADR-eae4a2a41862): which agents have ank's entries, calling
+/// `hooks status` (ADR-67f7abf3657e): which agents have ank's entries, calling
 /// which binary, and which guard levels are in force here. It reads the
 /// settings file and the configuration and **writes nothing**: no settings
 /// file is created where there is none, and no corpus is touched.
