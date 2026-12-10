@@ -1959,7 +1959,7 @@ mod tests {
             COMMANDS.len(),
             33,
             "every verb of §4, plus init and help from §9, and reject \
-             (ADR-eae4a2a41862). The surface is complete, so this number moves \
+             (ADR-67f7abf3657e). The surface is complete, so this number moves \
              only when the decision bounding it does"
         );
     }

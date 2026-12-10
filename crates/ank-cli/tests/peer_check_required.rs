@@ -1,5 +1,5 @@
 //! `check --peers` makes a declared peer that cannot be read a fault
-//! (TASK-35af3b803257, ADR-eae4a2a41862).
+//! (TASK-35af3b803257, ADR-67f7abf3657e).
 //!
 //! A laptop without the sibling checkout is not wrong: there, a peer that
 //! cannot be read is a signal and `check` exits 0. CI is the place that
