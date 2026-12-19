@@ -262,7 +262,11 @@ jobs:
           echo "mise-v$MISE_VERSION-$asset: sha256 $got, as pinned"
           case "$asset" in
             *.zip)
-              unzip -q "$file" -d "$dir"
+              # No unzip: windows-latest dropped it from the bash PATH with image
+              # 20261213.340.1. Expand-Archive comes with Windows itself, and the
+              # paths travel through the environment, so no quoting is reparsed.
+              MISE_ZIP="$(cygpath -w "$file")" MISE_DEST="$(cygpath -w "$dir")" \
+                powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:MISE_ZIP -DestinationPath $env:MISE_DEST -Force -ErrorAction Stop'
               bin="$dir/mise/bin"
               cygpath -w "$bin" >> "$GITHUB_PATH"
               ;;
