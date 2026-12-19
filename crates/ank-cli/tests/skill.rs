@@ -966,6 +966,45 @@ fn the_herdr_sibling_teaches_the_ank_layer_of_a_run() {
     );
 }
 
+/// The orchestrator reads the embedded policy. A lesson from another task is
+/// advisory even after verification (ADR-62243a3a8ab5).
+#[test]
+fn herdr_hands_off_only_scoped_verified_lessons_when_enabled() {
+    let out = named_run(
+        &["skills", "herdr"],
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let body = stdout_of(&out);
+    for (point, terms) in [
+        ("the notebook is opt-in", ["opt in", "zero", "off"]),
+        (
+            "one writer across worktrees",
+            ["orchestrator", "alone", "collective.md"],
+        ),
+        (
+            "replays do not count",
+            ["two independent", "failures", "once"],
+        ),
+        (
+            "a replacement needs evidence",
+            ["replace", "same check", "passes"],
+        ),
+        ("the prompt stays bounded", ["verified", "scope", "budget"]),
+        (
+            "constraints take precedence",
+            ["advice", "ank context", "wins"],
+        ),
+    ] {
+        line_teaching(&body, point, &terms);
+    }
+}
+
 /// Every file `git` knows in the tree, tracked or not yet added, ignored files
 /// aside, as paths relative to the repository root.
 fn tree_files() -> Vec<String> {
