@@ -1662,6 +1662,58 @@ impl Index {
         );
     }
 
+    /// **The revision of every entity this index answers for, by identifier**
+    /// (TASK-8b46b41ff47b): a hex sha256 over the digest of the entity's file
+    /// and then the digest of each file of a log entry about it, the entries in
+    /// identifier order, each followed by a NUL.
+    ///
+    /// It moves when one of those files does and never otherwise: the
+    /// coordination plane, which lives in refs, and whatever a reader derives
+    /// from other entities (`unblocks`, a `state`) are outside it. One
+    /// statement over the hashes the refresh already holds, so it reads no file
+    /// and starts no process (ADR-cc65f1388a71); the entries are the ones this
+    /// index is asked for, so without the archive an archived entry is outside
+    /// it as it is outside the listing.
+    pub fn revisions(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT entities.id, entities.about, files.hash FROM entities \
+                 JOIN files ON files.path = entities.path WHERE {} ORDER BY entities.id",
+                self.visible()
+            ))
+            .map_err(|e| self.err(e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| self.err(e))?;
+        let mut own: BTreeMap<String, String> = BTreeMap::new();
+        let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rows {
+            let (id, about, hash) = row.map_err(|e| self.err(e))?;
+            if !about.is_empty() {
+                entries.entry(about).or_default().push(hash.clone());
+            }
+            own.insert(id, hash);
+        }
+        Ok(own
+            .into_iter()
+            .map(|(id, hash)| {
+                let mut h = Sha256::new();
+                for file in std::iter::once(&hash).chain(entries.get(&id).into_iter().flatten()) {
+                    h.update(file.as_bytes());
+                    h.update([0u8]);
+                }
+                (id, hex::encode(h.finalize()))
+            })
+            .collect())
+    }
+
     pub fn all(&self) -> Result<Vec<Row>> {
         self.query(
             &format!("{SELECT_ROW} WHERE {} ORDER BY id", self.visible()),

@@ -1596,6 +1596,11 @@ pub fn find(
     };
 
     if inv.json() {
+        // **One revision per row, from the hashes the index already holds**
+        // (TASK-8b46b41ff47b): the entity's file and its entries', and nothing
+        // the coordination plane or another entity says. A client refreshes
+        // with one `find` and one `show` of the ids whose revision moved.
+        let revisions = index.revisions()?;
         // `state` beside `status`, from the plane already read above and in the
         // spelling `context --json` uses: the marker the human listing prints,
         // brackets stripped. A marker is not colour — ADR-1f70ce2c3eac keeps
@@ -1638,6 +1643,10 @@ pub fn find(
                 // on its kind: `ref`, `commit`, or null where no anchor is
                 // reachable, which is every task and every log entry.
                 row.opt_str("anchored_by", anchored(r).map(|v| v.as_str()))
+                    .str(
+                        "revision",
+                        revisions.get(&r.id.to_string()).map_or("", String::as_str),
+                    )
                     .finish()
             })
             .collect();
@@ -1655,6 +1664,12 @@ pub fn find(
                 // A peer's anchors are the peer's to verify: the listing does
                 // not walk another repository's ratifications.
                 .opt_str("anchored_by", None)
+                .str(
+                    "revision",
+                    l.revisions
+                        .get(&r.id.to_string())
+                        .map_or("", String::as_str),
+                )
                 .finish()
         }));
         // The corpus this listing is about, in the spelling and the position
@@ -1819,6 +1834,8 @@ struct PeerListing {
     coord: HashMap<EntityId, context::Coordination>,
     shorts: HashMap<EntityId, String>,
     hidden: usize,
+    /// Each row's revision, from the peer's own in-memory index.
+    revisions: HashMap<String, String>,
 }
 
 /// Every declared peer's rows for `find --peers`, and one warning per peer
@@ -1869,6 +1886,7 @@ fn peer_listings(
                 coord,
                 shorts: context::shorts_of(&peer.repo)?,
                 hidden,
+                revisions: index.revisions()?,
             })
         })();
         match read {
