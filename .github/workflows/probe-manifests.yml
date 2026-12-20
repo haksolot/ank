@@ -1,0 +1,111 @@
+name: probe-manifests
+
+# Temporary, removed before TASK-733b9c3b636a closes: installs the latest
+# published release through Formula/ank.rb and bucket/ank.json as this branch
+# carries them, tapped and added by this repository's URL.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+
+jobs:
+  derive:
+    if: github.head_ref == 'task/733b-manifests'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.derive.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: the committed pair is what the latest release's checksums derive
+        id: derive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "latest release: $tag"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --dir sums
+          bash .github/scripts/manifests.sh "${tag#v}" sums
+          git diff --exit-code -- Formula bucket
+          echo "Formula/ank.rb and bucket/ank.json are what $tag derives"
+
+  brew:
+    needs: derive
+    if: github.head_ref == 'task/733b-manifests'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: brew tap, brew install, ank --version
+        shell: bash
+        env:
+          TAG: ${{ needs.derive.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! command -v brew >/dev/null; then
+            for b in /home/linuxbrew/.linuxbrew/bin/brew /opt/homebrew/bin/brew /usr/local/bin/brew; do
+              if [ -x "$b" ]; then eval "$("$b" shellenv)"; break; fi
+            done
+          fi
+          if ! command -v brew >/dev/null; then
+            echo "no brew on this image: installing it"
+            NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          uname -sm
+          brew --version
+          brew tap haksolot/ank "https://github.com/$GITHUB_REPOSITORY"
+          # The tap cloned the default branch, which does not carry the
+          # formula yet: move it to this pull request's branch.
+          tap=$(brew --repo haksolot/ank)
+          git -C "$tap" fetch -q origin "$GITHUB_HEAD_REF"
+          git -C "$tap" checkout -q --detach FETCH_HEAD
+          git -C "$tap" log -1 --format='tap at %H'
+          brew install haksolot/ank/ank
+          bin="$(brew --prefix)/bin/ank"
+          "$bin" --version
+          command -v ank
+          ank --version
+          v=$(ank --version)
+          [[ "$v" == "ank ${TAG#v} "* ]]
+          brew test haksolot/ank/ank
+          echo "brew installed ank ${TAG#v} on ${{ matrix.os }}"
+
+  scoop:
+    needs: derive
+    if: github.head_ref == 'task/733b-manifests'
+    runs-on: windows-latest
+    steps:
+      - name: scoop bucket add, scoop install, ank --version
+        shell: pwsh
+        env:
+          TAG: ${{ needs.derive.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          scoop --version
+          scoop bucket add ank "https://github.com/$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $bucket = "$env:USERPROFILE\scoop\buckets\ank"
+          git -C $bucket fetch -q origin $env:GITHUB_HEAD_REF
+          git -C $bucket checkout -q --detach FETCH_HEAD
+          git -C $bucket log -1 --format='bucket at %H'
+          scoop install ank
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          (Get-Command ank).Source
+          $out = ank --version
+          $out
+          $want = $env:TAG.TrimStart('v')
+          if (-not ($out -match "^ank $([regex]::Escape($want)) ")) { Write-Error "ank --version is not $want"; exit 1 }
+          "scoop installed ank $want on windows-latest"
