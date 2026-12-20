@@ -196,17 +196,17 @@ pub fn run(
         })
         .flatten();
 
+    // The commit the close is made on, resolved on whichever road below
+    // before anything is written, and handed to the completion record.
+    let head: String;
     let proofs = if declared.is_empty() {
         let usage = ProofUsage {
             command: "ank done".to_string(),
             purpose: format!("move {id} to done"),
         };
-        vec![submitted_proof(
-            inv,
-            &repo.worktree,
-            &usage,
-            Some(&criteria),
-        )?]
+        let proof = submitted_proof(inv, &repo.worktree, &usage, Some(&criteria))?;
+        head = commit_at(&repo.worktree)?;
+        vec![proof]
     } else {
         if inv.value("--proof").is_some() {
             return Err(CliError::new(
@@ -218,8 +218,16 @@ pub fn run(
             )
             .with_hint("ank done"));
         }
+        // The commit the close is made on, asked before a single verifier
+        // runs: the completion record names one and every proof below carries
+        // it, so a repository with none can only end in a refusal, and it used
+        // to reach it last, with the verifiers run, the file written done and
+        // one more proof for every retry (#870). The question the verifiers
+        // used to ask themselves, so this road pays no process for it.
+        head = commit_at(&repo.worktree)?;
         let ran = run_verifiers(
             repo,
+            &head,
             cfg,
             &declared,
             &task.scope,
@@ -253,6 +261,15 @@ pub fn run(
         }
     };
 
+    // The completion record names the corpus's commit, which is the work
+    // tree's unless --worktree separated them (ADR-9e56318631f3): asked there
+    // too before anything is written, and only then.
+    let corpus_head = if repo.corpus == repo.worktree {
+        head
+    } else {
+        commit_at(&repo.corpus)?
+    };
+
     // Durable state first, the ref second. A file written and a ref left behind
     // is recoverable by re-running; a ref moved to completed over a file that
     // never took would hide a task nobody can pick up again.
@@ -276,7 +293,7 @@ pub fn run(
     // closing one having been born in the archive (ADR-302efb9c5e40).
     crate::entries::archive_about(&store, &finished)?;
 
-    let (completed, sync) = claim::complete(&repo.corpus, &id, identity)?;
+    let (completed, sync) = claim::complete_on(&repo.corpus, &id, identity, corpus_head)?;
     // A completion that did not reach the remote closes the window it exists
     // for in this clone only (§7). On standard error, beside the constraint
     // drift warning and for the same reason: it is not the answer, and `done
@@ -697,6 +714,7 @@ struct Reuse<'a> {
 #[allow(clippy::too_many_arguments)]
 fn run_verifiers(
     repo: &Repo,
+    head: &str,
     cfg: &Config,
     declared: &[String],
     scope: &[String],
@@ -706,7 +724,6 @@ fn run_verifiers(
     reuse: Reuse,
     style: crate::style::Style,
 ) -> Result<std::result::Result<Vec<Proof>, Failed>> {
-    let head = git::run(&repo.worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
     let tree = scope_hash(&repo.worktree, scope);
     let criteria_hash = freeze_hash_short(criteria);
 
@@ -784,7 +801,7 @@ fn run_verifiers(
             .filter(|(n, _)| to_run.contains(n))
             .map(|(_, k)| k)
             .collect();
-        verify::record_outcomes(dir, &ran, &outcomes, reuse.identity, &head, style);
+        verify::record_outcomes(dir, &ran, &outcomes, reuse.identity, head, style);
     }
 
     let mut outcomes = outcomes.into_iter();
@@ -859,7 +876,7 @@ fn run_verifiers(
         }
         proofs.push(Proof {
             proof_type: ProofType::Test,
-            reference: outcome.reference(&head, false),
+            reference: outcome.reference(head, false),
             tree: tree.clone(),
             criteria: Some(criteria_hash.clone()),
             verifier: Some(verify::definition_ref(name, def)),
@@ -952,6 +969,25 @@ pub(crate) fn run_concurrently(
         .collect()
 }
 
+/// The full object id of the commit `dir` has checked out, or the refusal
+/// naming the commit `done` needs: a repository where HEAD names no commit yet
+/// has nothing for a completion to be made on (#870).
+fn commit_at(dir: &Path) -> Result<String> {
+    let out = git::output(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || oid.is_empty() {
+        return Err(CliError::new(
+            ExitCode::Prerequisite,
+            format!(
+                "HEAD names no commit in {}: done needs a commit to record the close on",
+                dir.display()
+            ),
+        )
+        .with_hint("git commit"));
+    }
+    Ok(oid)
+}
+
 /// How a caller of [`submitted_proof`] names itself in the hints that parser
 /// emits.
 ///
@@ -1025,21 +1061,30 @@ pub fn submitted_proof(
     // Ank validates what it can. A commit is checkable by anyone with git, so
     // it is checked here rather than trusted; an assertion anchors nothing and
     // is recorded as it stands, visible as weak to `check`.
+    //
+    // And it is stored as the object it resolved to, never as the name typed:
+    // `HEAD`, `HEAD~0` or a branch is checked here and then moves, and a proof
+    // kept as the name would come to point at whatever the branch reached next
+    // (#871). The same answer as the check, so it costs no process.
+    let mut reference = reference.trim().to_string();
     if proof_type == ProofType::Commit {
-        let spec = format!("{}^{{commit}}", reference.trim());
+        let spec = format!("{reference}^{{commit}}");
         let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
-        if !git::output(cwd, &args)?.status.success() {
+        let out = git::output(cwd, &args)?;
+        let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() || oid.is_empty() {
             return Err(CliError::new(
                 ExitCode::Proof,
                 format!("commit {reference} not found in this repository"),
             )
             .with_hint(format!("git log --oneline -1 {reference}")));
         }
+        reference = oid;
     }
 
     Ok(Proof {
         proof_type,
-        reference: reference.trim().to_string(),
+        reference,
         tree: None,
         criteria: criteria.map(freeze_hash_short),
         verifier: None,
