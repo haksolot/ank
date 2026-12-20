@@ -171,8 +171,32 @@ fn checksums(dir: &Path, version: &str, hash: &BTreeMap<&str, String>) {
     }
 }
 
+/// The bash that runs the script: on Windows, the one Git for Windows ships
+/// beside the git on `PATH`, since a bare `bash` there may be WSL's launcher,
+/// which runs nothing without a distribution (measured on windows-latest, run
+/// 50678536573). `git --exec-path` is `<git>/mingw64/libexec/git-core`.
+fn bash() -> PathBuf {
+    if cfg!(windows) {
+        let out = Command::new("git").arg("--exec-path").output().unwrap();
+        let exec = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        let git = exec
+            .ancestors()
+            .nth(3)
+            .unwrap_or_else(|| panic!("git --exec-path {} has no root", exec.display()));
+        let bash = git.join("bin").join("bash.exe");
+        assert!(
+            bash.is_file(),
+            "no Git for Windows bash at {}",
+            bash.display()
+        );
+        bash
+    } else {
+        PathBuf::from("bash")
+    }
+}
+
 fn run(root: &Path, version: &str, sums: &Path) -> Output {
-    Command::new("bash")
+    Command::new(bash())
         .arg(self::root().join(".github/scripts/manifests.sh"))
         .arg(version)
         .arg(sums)
@@ -291,6 +315,12 @@ fn a_checksum_missing_malformed_or_for_another_archive_is_refused_and_writes_not
             !out.status.success(),
             "{what}: manifests.sh accepted it\nstdout: {}",
             String::from_utf8_lossy(&out.stdout)
+        );
+        // The refusal is the script's own, and not a shell that never ran it.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("manifests.sh: nothing written"),
+            "{what}: not refused by manifests.sh: {stderr}"
         );
         assert_eq!(read(&dir.join("Formula/ank.rb")), "stale\n", "{what}");
         assert_eq!(read(&dir.join("bucket/ank.json")), "stale\n", "{what}");
