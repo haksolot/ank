@@ -75,6 +75,7 @@ mod push_refused_before_update;
 mod ratify_ref;
 mod recall;
 mod recall_links;
+mod recall_scoped_logs;
 mod ref_record_compat;
 mod refusal_json;
 mod reject;

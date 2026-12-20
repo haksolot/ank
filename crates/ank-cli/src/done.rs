@@ -439,6 +439,14 @@ fn done_message(proofs: &[Proof]) -> String {
     format!("done, proof {}", refs.join(" "))
 }
 
+/// Whether a message is the record [`done_message`] writes at a close: the
+/// binary's words and nobody's, which `recall --task` leaves out of LOGS IN
+/// THIS SCOPE (TASK-ace613a2e9e9). Beside its writer, so the two shapes move
+/// together.
+pub(crate) fn is_done_record(message: &str) -> bool {
+    message.starts_with("done, proof ")
+}
+
 /// The task this agent may finish. An id given explicitly must match HEAD,
 /// otherwise code 6: the optional id exists for explicitness in scripts, never
 /// as a way to act on another agent's task (§4).

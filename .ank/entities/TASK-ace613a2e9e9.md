@@ -5,7 +5,7 @@ slug: ank-recall-task-lists-the-log-entries-of-other-t
 title: ank recall --task lists the log entries of other tasks whose scope meets the task's, archived ones included, as information
 created: 2026-12-20T13:08:59Z
 author: ZeDKouill3@claude
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/index.rs
   - crates/ank-cli/src/commands.rs
@@ -19,7 +19,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
 schema: 4
-version: 4
+version: 5
 ---
 
 Proposed on #894 and agreed there. The gap: a task claimed on a scope another task already worked sees nothing of that task's ank log entries unless its agent guesses their words, and ank done archives those entries at the close, where recall reads only under --all.
