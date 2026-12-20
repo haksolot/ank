@@ -370,3 +370,33 @@ fn json_golden_hooks_status() {
     }
     crate::fixture::pin("hooks-status", &text);
 }
+
+/// Entries an earlier version wrote with the verbatim `\\?\` path (#854):
+/// status names them as a path the harness shell cannot run and the command
+/// that rewrites them, on every platform, since the text is what decides it.
+/// Once install has rewritten them, the warning is gone (TASK-abb48ad1c4c7).
+#[test]
+fn entries_naming_a_verbatim_path_are_reported_unrunnable_until_install_rewrites_them() {
+    use crate::hooks_install::{naming, VERBATIM};
+    let fx = Fixture::new("hooks-status-verbatim");
+    ok(
+        &fx.ank(&fx.outside(), &["hooks", "install", "claude"], &[]),
+        "install",
+    );
+    let fresh = fs::read_to_string(fx.settings()).unwrap();
+    fs::write(fx.settings(), naming(&fresh, VERBATIM)).unwrap();
+
+    let out = ok(&fx.ank(&fx.outside(), &["hooks", "status"], &[]), "status");
+    assert!(out.contains(VERBATIM), "{out}");
+    assert!(out.contains("the harness shell cannot run"), "{out}");
+    assert!(out.contains("ank hooks install claude"), "{out}");
+
+    ok(
+        &fx.ank(&fx.outside(), &["hooks", "install", "claude"], &[]),
+        "install over the verbatim entries",
+    );
+    assert_eq!(fs::read_to_string(fx.settings()).unwrap(), fresh);
+    let out = ok(&fx.ank(&fx.outside(), &["hooks", "status"], &[]), "status");
+    assert!(!out.contains("cannot run"), "{out}");
+    assert!(out.contains("this binary"), "{out}");
+}

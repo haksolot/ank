@@ -5,7 +5,7 @@ slug: hooks-status-names-an-installed-command-whose-bi
 title: "hooks status names an installed command whose binary path the harness shell cannot run, and the cause of #854 on 0.9.5 is measured"
 created: 2026-12-10T05:51:12Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/hooks.rs
   - crates/ank-cli/tests/hooks_status.rs
@@ -17,7 +17,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: diagnose
 schema: 4
-version: 1
+version: 2
 ---
 
 Issue #854 was filed on 2026-11-24 against 0.9.5 (b428426), and the fix for the verbatim path, TASK-021d53d80c1d at ff25eecb, is an ancestor of the v0.9.5 tag. So either the settings file was written by an earlier version and never rewritten, or the fix misses the path an npm global install resolves to. With the hook failing, the pre-tool-use guard fails open and guard.corpus and guard.edit are not enforced on Windows.
