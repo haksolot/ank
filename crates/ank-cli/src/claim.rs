@@ -1340,8 +1340,19 @@ pub fn on_task(cwd: &Path, identity: &str) -> Result<Option<Standing>> {
         let Some(text) = records.get(&r.object) else {
             continue;
         };
-        let Record::Claim(c) = parse_record(text, &r.name)? else {
-            continue;
+        // A record this build cannot read is skipped and named, never raised
+        // (issue #869). Whose it is cannot be known without reading it, and
+        // a reader of the whole plane does not get to fail every identity's
+        // work on one ref a later binary or a bad write left behind -- which
+        // is what `live_claims_where` already concluded. The verb asked about
+        // that task reads its ref through `read`, and refuses there at code 9.
+        let c = match parse_record(text, &r.name) {
+            Ok(Record::Claim(c)) => c,
+            Ok(_) => continue,
+            Err(e) => {
+                skipped_unreadable(&e.message);
+                continue;
+            }
         };
         if c.holder != identity {
             continue;
@@ -1359,6 +1370,21 @@ pub fn on_task(cwd: &Path, identity: &str) -> Result<Option<Standing>> {
         lapsed_one.get_or_insert(standing);
     }
     Ok(lapsed_one)
+}
+
+/// The warning [`on_task`] gives for a record it skipped.
+///
+/// The hint is the reader that settles it and never the deletion `corrupt`
+/// names: the record is somebody else's, quite possibly written by a newer
+/// ank, and the verb that skipped it has no standing to send its reader to
+/// destroy it.
+fn skipped_unreadable(message: &str) {
+    crate::cli::warn(
+        crate::style::PLAIN,
+        &format!("{message}; skipped, it is not the task this verb acts on"),
+        &["ank check"],
+        None,
+    );
 }
 
 /// The standing of one named task, if this identity is the one on it.
