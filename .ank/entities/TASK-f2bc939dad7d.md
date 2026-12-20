@@ -5,7 +5,7 @@ slug: verbs-read-only-the-index-rows-of-the-hot-half-t
 title: "Verbs read only the index rows of the hot half: the archive's rows are left out of the files table read"
 created: 2026-12-20T17:45:28Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/index.rs
   - crates/ank-cli/tests/**
@@ -16,7 +16,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
 schema: 4
-version: 1
+version: 2
 ---
 
 Candidate 4 of LOG-b16d2ad378e7. After the schema-ahead task because both edit index.rs.
