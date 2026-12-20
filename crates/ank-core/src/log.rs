@@ -156,7 +156,10 @@ pub fn message_of(title: &str, body: &str) -> String {
 /// format is written to store. Everything else in the Unicode `Cc` category is
 /// refused — the C0 range §3 names, and C1 with it, since YAML reads two of
 /// those as line breaks and a title carrying one would not come back the way it
-/// went in.
+/// went in. U+2028 and U+2029 are refused beside them although Unicode files
+/// them as separators rather than controls (`Zl`, `Zp`): YAML reads both as line
+/// breaks too, and the reasoning is the byte's effect, not its category
+/// (TASK-6a817eb72301).
 ///
 /// The position is part of the answer because a message is not always short:
 /// the reference corpus averages 453 characters an entry, and "somewhere in
@@ -165,7 +168,7 @@ pub fn control_character(message: &str) -> Option<(usize, char)> {
     message
         .chars()
         .enumerate()
-        .find(|(_, c)| c.is_control() && *c != '\n')
+        .find(|(_, c)| (c.is_control() && *c != '\n') || matches!(c, '\u{2028}' | '\u{2029}'))
         .map(|(n, c)| (n + 1, c))
 }
 
@@ -450,6 +453,8 @@ mod tests {
             "C1 too, and the position counts characters and not bytes"
         );
 
+        assert_eq!(control_character("a\u{2028}b"), Some((2, '\u{2028}')));
+        assert_eq!(control_character("a\u{2029}b"), Some((2, '\u{2029}')));
         assert_eq!(control_character(""), None);
         assert_eq!(
             control_character("jwt.verify removed from session.ts"),

@@ -270,8 +270,12 @@ anything.
 ## Emission rules
 
 **Literal blocks** carry the multi-line fields, `done_criteria` and
-`constraint`. Two spaces of indent, and the chomping indicator records whether
-the value ends in a newline: `|` when it does, `|-` when it does not.
+`constraint`. Two spaces of indent, and the chomping indicator records how the
+value ends: `|` when it ends in exactly one newline, `|-` when it ends in none,
+and `|+` when it ends in more than one or is nothing but newlines. When the
+first line that is not empty opens on a space or a tab, the indent is declared
+rather than detected, `|2` (so `|2-`, `|2`, `|2+`): YAML would otherwise take
+the block's indent from that line and end the block on the next one.
 
     done_criteria: |
       Auth integration tests pass, and no reference to
@@ -293,14 +297,17 @@ the value ends in a newline: `|` when it does, `|-` when it does not.
 **Scalars are emitted bare when that is unambiguous and quoted otherwise**,
 conservatively: when in doubt, quote. The reference implementation emits a
 scalar bare only when all of these hold: it is non-empty; it contains no
-newline, no `": "` and no `" #"`; it does not end in `:` or a space; it does not
-begin with any of
+newline, no other control character but the tab, no U+2028, U+2029, U+FEFF,
+U+FFFE or U+FFFF, and none of `": "`, `":<tab>"`, `" #"` and `"<tab>#"`; it does
+not end in `:`, a space or a tab; it does not begin with any of
 
     - ? : # & * ! | > ' " % @ ` [ ] { } ,
 
-or a space; it is not one of `null`, `~`, `true`, `false`, `yes`, `no`; and it
-does not parse as a number. Otherwise it is double-quoted, with `\`, `"` and
-newline escaped.
+or a space or a tab; it is not one of `null`, `Null`, `NULL`, `~`, `true`,
+`True`, `TRUE`, `false`, `False`, `FALSE`, `yes`, `no`; and it does not parse as
+a number. Otherwise it is double-quoted, with `\` and `"` escaped, newline as
+`\n`, carriage return as `\r`, and every other character the bare form refuses
+as `\xHH` up to U+00FF and `\uHHHH` above it. A tab is written as itself.
 
 **"Parses as a number" is Rust's `str::parse::<f64>`**, and naming the parser is
 the point: it is wider than YAML's own number grammar, so a writer that
@@ -342,6 +349,11 @@ looking for a delimiter that is right there, so normalise line endings before
 splitting, not after. `ank init` writes a `.gitattributes` carrying
 `.ank/** text eol=lf`, because on Windows git would otherwise convert back on
 every checkout what the tool has just normalised.
+
+**A byte order mark is read past, never written**, for the same reason: a file
+an editor saved with one opens on `---` all the same, and refusing it as
+missing frontmatter names the wrong byte. `check` reports it as a
+non-canonical form, and the first rewrite drops it.
 
 **CRLF is the one exception to that fault.** When dropping the carriage returns
 leaves exactly the canonical form, the content is right and only the checkout is
