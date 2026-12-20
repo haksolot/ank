@@ -9,7 +9,7 @@
     {
       "name": "ank",
       "source": "./",
-      "description": "Carries the six ank skills: the contract that teaches claiming work and finishing it with proof, and one policy each for planning, drift, the loop, test-first and diagnosis."
+      "description": "Carries the ank stub, skill/SKILL.md: it names when to load ank and the command that prints the contract, and the binary serves the contract and every method."
     }
   ]
 }
