@@ -47,7 +47,7 @@ env:
 
 jobs:
   install-unix:
-    name: ${{ matrix.os }}
+    name: install / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       # A refusal that is wrong on one architecture is exactly the information
@@ -866,7 +866,7 @@ jobs:
   # ships, and pwsh 7 is what a developer machine is likelier to have. A script
   # proved on only one of them is proved on the shell the caller does not have.
   install-windows:
-    name: windows-latest
+    name: install / windows-latest
     runs-on: windows-latest
     defaults:
       run:
