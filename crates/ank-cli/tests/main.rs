@@ -84,6 +84,7 @@ mod remote_without_claim;
 mod renewal_noop;
 mod requires_ank;
 mod schema;
+mod schema_ahead_index;
 mod signature_cache;
 mod signers;
 mod skill;
