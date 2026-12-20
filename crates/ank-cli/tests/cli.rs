@@ -14958,7 +14958,10 @@ const GLOB_FLAGS: [(&str, &str); 3] = [
 /// path if it is called `--scope`" — is exactly what would let the next
 /// `--under <glob>` through in silence, which is the failure this whole task is
 /// a correction of.
-const NOT_A_PATH: [&str; 48] = [
+const NOT_A_PATH: [&str; 49] = [
+    // Names of fields a row of `find --json` gains, drawn from a vocabulary
+    // the registry declares, and never a file (TASK-bc7772260435).
+    "--fields",
     // Who may ratify, what a reviewer should know of the key, and the date it
     // stops ratifying: an email, prose and a day (ADR-5c6db7a161b8).
     "--principal",
