@@ -196,13 +196,16 @@ pub fn run(
         })
         .flatten();
 
+    // The commit the close is made on, resolved on whichever road below
+    // before anything is written, and handed to the completion record.
+    let head: String;
     let proofs = if declared.is_empty() {
         let usage = ProofUsage {
             command: "ank done".to_string(),
             purpose: format!("move {id} to done"),
         };
         let proof = submitted_proof(inv, &repo.worktree, &usage, Some(&criteria))?;
-        commit_at(&repo.worktree)?;
+        head = commit_at(&repo.worktree)?;
         vec![proof]
     } else {
         if inv.value("--proof").is_some() {
@@ -221,7 +224,7 @@ pub fn run(
         // to reach it last, with the verifiers run, the file written done and
         // one more proof for every retry (#870). The question the verifiers
         // used to ask themselves, so this road pays no process for it.
-        let head = commit_at(&repo.worktree)?;
+        head = commit_at(&repo.worktree)?;
         let ran = run_verifiers(
             repo,
             &head,
@@ -261,9 +264,11 @@ pub fn run(
     // The completion record names the corpus's commit, which is the work
     // tree's unless --worktree separated them (ADR-9e56318631f3): asked there
     // too before anything is written, and only then.
-    if repo.corpus != repo.worktree {
-        commit_at(&repo.corpus)?;
-    }
+    let corpus_head = if repo.corpus == repo.worktree {
+        head
+    } else {
+        commit_at(&repo.corpus)?
+    };
 
     // Durable state first, the ref second. A file written and a ref left behind
     // is recoverable by re-running; a ref moved to completed over a file that
@@ -288,7 +293,7 @@ pub fn run(
     // closing one having been born in the archive (ADR-302efb9c5e40).
     crate::entries::archive_about(&store, &finished)?;
 
-    let (completed, sync) = claim::complete(&repo.corpus, &id, identity)?;
+    let (completed, sync) = claim::complete_on(&repo.corpus, &id, identity, corpus_head)?;
     // A completion that did not reach the remote closes the window it exists
     // for in this clone only (§7). On standard error, beside the constraint
     // drift warning and for the same reason: it is not the answer, and `done
