@@ -5,7 +5,7 @@ slug: ank-update-delegates-to-brew-and-scoop-and-names
 title: ank update delegates to brew and scoop, and names the command under nix and inside the npm package
 created: 2026-12-20T16:48:38Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/update.rs
   - crates/ank-cli/tests/update.rs
@@ -17,7 +17,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
 schema: 4
-version: 2
+version: 3
 ---
 
 Implements ADR-35a57bfe4cde, which supersedes ADR-64f32c74a0f9: land it after Sean ratifies that ADR. Its npm clause is what the last npm release ships (see the retirement task).
