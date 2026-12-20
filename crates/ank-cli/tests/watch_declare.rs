@@ -483,3 +483,164 @@ fn a_watch_yml_that_does_not_parse_is_still_refused_whole() {
         assert_eq!(home.watch_text(), broken);
     }
 }
+
+/// `ank init` in `root`, held by the declaration gate in `gate`, its output
+/// going to files beside the markers so a red names what the process said.
+fn gated_init(home: &Home, root: &Path, gate: &Path, name: &str) -> Running {
+    let mut c = Command::new(ank_bin());
+    c.arg("init")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(gate.join(format!("{name}.out"))).unwrap())
+        .stderr(std::fs::File::create(gate.join(format!("{name}.err"))).unwrap());
+    home.apply(&mut c);
+    c.env(ank_contract::env::ANK_WATCH_DECLARE_GATE, gate)
+        .env_remove(ank_contract::env::ANK_GUARD_EDIT)
+        .env_remove(ank_contract::env::ANK_GUARD_CORPUS);
+    Running(c.spawn().expect("ank must have been built"))
+}
+
+/// Whether process `pid` has left the marker `what` at the gate.
+fn at(gate: &Path, pid: u32, what: &str) -> bool {
+    gate.join(format!("{pid}.{what}")).exists()
+}
+
+/// Waits for `count` to reach `target` for as long as it keeps moving, and
+/// fails once it has stood still for a whole stall: a slow runner is waited
+/// for, a wedged one is reported where it stopped.
+fn progressing(what: &str, target: usize, mut count: impl FnMut() -> usize) {
+    const STALL: Duration = Duration::from_secs(30);
+    let mut seen = count();
+    let mut moved = Instant::now();
+    while seen < target {
+        std::thread::sleep(Duration::from_millis(10));
+        let now = count();
+        if now != seen {
+            seen = now;
+            moved = Instant::now();
+        } else if moved.elapsed() > STALL {
+            panic!("{what}: stopped at {seen} of {target}");
+        }
+    }
+}
+
+/// Several `ank init` against one `watch.yml` at the same moment, and every
+/// checkout is declared afterwards (TASK-18280642110f, issue #876).
+///
+/// **Arranged, never retried.** Every init is held at the gate the moment it
+/// has read the file, and none is let go before every one of them has reached
+/// the declaration -- either inside its read-edit-rename window or waiting for
+/// the one that is. Without a lock all of them are inside at once, each holding
+/// the same file, and the writes that follow erase each other: the red this
+/// test was written against lost all but one declaration on every run.
+#[test]
+fn inits_declaring_at_the_same_moment_are_all_kept() {
+    const CHECKOUTS: usize = 4;
+    let home = Home::new();
+    let roots: Vec<PathBuf> = (0..CHECKOUTS)
+        .map(|i| home.repository(&format!("same-moment-{i}")))
+        .collect();
+    let gate = scratch::dir("declare-gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let mut running: Vec<Running> = roots
+        .iter()
+        .enumerate()
+        .map(|(i, r)| gated_init(&home, r, &gate, &format!("init-{i}")))
+        .collect();
+    let pids: Vec<u32> = running.iter().map(|r| r.0.id()).collect();
+
+    progressing("every init to reach the declaration", CHECKOUTS, || {
+        pids.iter()
+            .filter(|&&p| at(&gate, p, "read") || at(&gate, p, "blocked"))
+            .count()
+    });
+    let inside = pids.iter().filter(|&&p| at(&gate, p, "read")).count();
+    eprintln!(
+        "arranged: {inside} inside the window, {} waiting for it",
+        CHECKOUTS - inside
+    );
+
+    // Let each go once it is inside, one at a time or all at once, as the
+    // implementation admits them, until every one has exited.
+    let mut status = [None; CHECKOUTS];
+    progressing("every init to finish", CHECKOUTS, || {
+        for (i, r) in running.iter_mut().enumerate() {
+            if at(&gate, pids[i], "read") && !at(&gate, pids[i], "go") {
+                std::fs::write(gate.join(format!("{}.go", pids[i])), "").unwrap();
+            }
+            if status[i].is_none() {
+                status[i] = r.0.try_wait().unwrap();
+            }
+        }
+        status.iter().filter(|s| s.is_some()).count()
+    });
+    for (i, s) in status.iter().enumerate() {
+        let said = std::fs::read_to_string(gate.join(format!("init-{i}.err"))).unwrap();
+        assert!(s.unwrap().success(), "init-{i}: {s:?} {said}");
+    }
+
+    let text = home.watch_text();
+    let missing: Vec<String> = roots
+        .iter()
+        .filter(|r| !text.contains(&home.identity(r)))
+        .map(|r| r.display().to_string())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{} of {CHECKOUTS} declarations lost with {inside} inside the window at once: \
+         {missing:?}\n{text}",
+        missing.len()
+    );
+    let listed = home.ank(&scratch::dir("same-moment-list"), &["watch", "--list"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.contains(&format!(
+            "watching {CHECKOUTS} corpora, {CHECKOUTS} checkouts"
+        )),
+        "{listed}"
+    );
+}
+
+/// An init killed while it holds the declaration leaves it to the next one:
+/// the lock dies with its holder, and the file is the one it found.
+#[test]
+fn an_init_killed_inside_the_declaration_does_not_hold_up_the_next() {
+    let home = Home::new();
+    let killed = home.repository("killed-inside");
+    let next = home.repository("after-the-kill");
+    let gate = scratch::dir("declare-gate-kill");
+    std::fs::create_dir_all(&gate).unwrap();
+
+    let mut first = gated_init(&home, &killed, &gate, "killed");
+    let first_pid = first.0.id();
+    progressing("the first init to be inside the window", 1, || {
+        usize::from(at(&gate, first_pid, "read"))
+    });
+    let mut second = gated_init(&home, &next, &gate, "next");
+    let second_pid = second.0.id();
+    progressing("the second init to wait for the first", 1, || {
+        usize::from(at(&gate, second_pid, "blocked"))
+    });
+    assert!(
+        !at(&gate, second_pid, "read"),
+        "the second init read the file while the first held it"
+    );
+
+    // Killed while it holds the declaration and has written nothing back.
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    progressing("the second init to take the declaration", 1, || {
+        usize::from(at(&gate, second_pid, "read"))
+    });
+    std::fs::write(gate.join(format!("{second_pid}.go")), "").unwrap();
+    let mut done = None;
+    progressing("the second init to finish", 1, || {
+        done = second.0.try_wait().unwrap();
+        usize::from(done.is_some())
+    });
+    assert!(done.unwrap().success(), "{done:?}");
+
+    let text = home.watch_text();
+    assert!(text.contains(&home.identity(&next)), "{text}");
+    assert!(!text.contains(&home.identity(&killed)), "{text}");
+}
