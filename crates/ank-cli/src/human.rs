@@ -5590,7 +5590,7 @@ fn check_entries(
 /// *is* its title (§3), and it is read here because it is the field
 /// `ank log "<message>"` writes and the one that produced the case
 /// ADR-1e6bcbf62e61 was decided on.
-fn prose_of(e: &Entity) -> Vec<&str> {
+pub(crate) fn prose_of(e: &Entity) -> Vec<&str> {
     match e {
         Entity::Task(t) => match &t.done_criteria {
             Some(c) => vec![t.body.as_str(), c.as_str()],
@@ -5619,7 +5619,7 @@ fn prose_of(e: &Entity) -> Vec<&str> {
 /// `(ADR-6b3f19e08a24)` and `` `TASK-000000000001` `` yield the identifier,
 /// while `TASK-0123456789abcdef` yields a run twelve characters too long and
 /// is refused whole rather than truncated into a false positive.
-fn minted_identifiers_in(prose: &str) -> impl Iterator<Item = EntityId> + '_ {
+pub(crate) fn minted_identifiers_in(prose: &str) -> impl Iterator<Item = EntityId> + '_ {
     prose
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .filter_map(|run| EntityId::parse(run).ok())

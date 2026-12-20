@@ -55,7 +55,11 @@ use std::path::{Path, PathBuf};
 ///
 /// Moved to 15 by `walk`, the legacy ratification walk kept under HEAD's
 /// commit (TASK-813700f66d63).
-pub const SCHEMA_VERSION: u32 = 15;
+///
+/// Moved to 16 by `edges`, the links an author wrote, read by `recall` to
+/// follow a succession and to list the neighbours of its cards
+/// (TASK-8f92c1fc9a86).
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// The index of this build's schema, and the only one it opens
 /// (ADR-3db9735a7036).
@@ -266,6 +270,13 @@ CREATE TABLE walk (
     head  TEXT PRIMARY KEY,
     found TEXT NOT NULL
 );
+CREATE TABLE edges (
+    source TEXT NOT NULL,
+    kind   TEXT NOT NULL,
+    target TEXT NOT NULL,
+    PRIMARY KEY (source, kind, target)
+) WITHOUT ROWID;
+CREATE INDEX edges_by_target ON edges (target);
 ";
 
 /// The searchable columns, in the order the FTS table declares them, because
@@ -314,11 +325,12 @@ fn tables_present_in(conn: &Connection) -> rusqlite::Result<bool> {
     let found: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master \
          WHERE type = 'table' \
-         AND name IN ('meta', 'files', 'entities', 'signatures', 'verdict', 'carried', 'walk')",
+         AND name IN ('meta', 'files', 'entities', 'signatures', 'verdict', 'carried', 'walk', \
+                      'edges')",
         [],
         |r| r.get(0),
     )?;
-    Ok(found == 7)
+    Ok(found == 8)
 }
 
 fn schema_version_of(conn: &Connection) -> rusqlite::Result<Option<u32>> {
@@ -370,6 +382,7 @@ fn wipe_in(conn: &Connection) -> rusqlite::Result<()> {
         "verdict",
         "carried",
         "walk",
+        "edges",
     ] {
         conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
     }
@@ -639,6 +652,16 @@ impl Row {
 pub struct Recalled {
     pub row: Row,
     pub columns: [String; 4],
+}
+
+/// One link an author wrote, seen from the entity it was asked about: the
+/// entity at the other end, the kind of the link, and whether the entity asked
+/// about wrote it (`outgoing`) or is named by it.
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub row: Row,
+    pub edge: String,
+    pub outgoing: bool,
 }
 
 /// The names of the searchable columns, in the order the table declares them
@@ -1880,6 +1903,82 @@ impl Index {
             .collect())
     }
 
+    /// One row as `recall` holds it, its searchable columns included: what a
+    /// succession is answered with when the query found only a predecessor.
+    pub fn recalled(&self, id: &EntityId) -> Result<Option<Recalled>> {
+        let Some(row) = self.get(id)? else {
+            return Ok(None);
+        };
+        let columns = self
+            .conn
+            .query_row(
+                "SELECT f.id, f.title, f.slug, f.criteria FROM entities_fts f \
+                 JOIN entities e ON e.rid = f.rowid WHERE e.id = ?1",
+                params![id.to_string()],
+                |r| {
+                    let text = |i: usize| -> rusqlite::Result<String> {
+                        Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default())
+                    };
+                    Ok([text(0)?, text(1)?, text(2)?, text(3)?])
+                },
+            )
+            .optional()
+            .map_err(|e| self.err(e))?
+            .unwrap_or_default();
+        Ok(Some(Recalled { row, columns }))
+    }
+
+    /// Every written link touching `id`, from either end, to an entity this
+    /// index answers for (TASK-8f92c1fc9a86). A link whose other end no
+    /// visible row carries -- a citation of nothing, an archived entity read
+    /// without the archive -- is not one. Ordered by the other end's
+    /// identifier, then the kind, then the direction.
+    pub fn links(&self, id: &EntityId) -> Result<Vec<Link>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT target, kind, 1 FROM edges WHERE source = ?1 \
+                 UNION ALL SELECT source, kind, 0 FROM edges WHERE target = ?1 \
+                 ORDER BY 1, 2, 3",
+            )
+            .map_err(|e| self.err(e))?;
+        let ends = stmt
+            .query_map(params![id.to_string()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? == 1,
+                ))
+            })
+            .map_err(|e| self.err(e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| self.err(e))?;
+        let mut out = Vec::new();
+        for (other, edge, outgoing) in ends {
+            let Ok(other) = EntityId::parse(&other) else {
+                continue;
+            };
+            if let Some(row) = self.get(&other)? {
+                out.push(Link {
+                    row,
+                    edge,
+                    outgoing,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The document that supersedes `id`, among those this index answers
+    /// for: the first by identifier where two claim it, which `check` reports.
+    pub fn successor(&self, id: &EntityId) -> Result<Option<Row>> {
+        Ok(self
+            .links(id)?
+            .into_iter()
+            .find(|l| !l.outgoing && l.edge == "supersedes")
+            .map(|l| l.row))
+    }
+
     /// The filter every row query carries: archived rows are answered only by
     /// an index asked for the archive.
     fn visible(&self) -> &'static str {
@@ -2378,6 +2477,12 @@ fn forget(w: &mut Writer, rel: &str) -> rusqlite::Result<()> {
     // row for an entity that no longer exists.
     let rids = w.all("SELECT rid FROM entities WHERE path = ?1", params![rel])?;
     unsearchable(w, &rids)?;
+    // The links the entity wrote go with it, named the same way and for the
+    // same reason: `edges` knows an identifier, never a path.
+    w.run(
+        "DELETE FROM edges WHERE source IN (SELECT id FROM entities WHERE path = ?1)",
+        params![rel],
+    )?;
     w.run("DELETE FROM entities WHERE path = ?1", params![rel])?;
     w.run("DELETE FROM files WHERE path = ?1", params![rel])
 }
@@ -2536,7 +2641,53 @@ fn upsert(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![rid, id, title, slug, criteria],
     )?;
+    // **The links, in the transaction that writes the row**
+    // (TASK-8f92c1fc9a86): the ones the file wrote before go first, by the
+    // primary key's prefix, so an edit that drops a link drops its edge.
+    w.run("DELETE FROM edges WHERE source = ?1", params![id])?;
+    for (kind, target) in edges_of(entity) {
+        w.run(
+            "INSERT OR IGNORE INTO edges (source, kind, target) VALUES (?1, ?2, ?3)",
+            params![id, kind, target],
+        )?;
+    }
     remember(w, rel, hash, stat)
+}
+
+/// The links an entity's author wrote, as `(kind, target)`: its relation
+/// fields, and every full minted identifier in the prose `check` already reads
+/// for them ([`crate::human::prose_of`]). **Nothing inferred**: no shared
+/// term, no shared scope, no proximity, only what somebody typed
+/// (ADR-62243a3a8ab5).
+///
+/// A citation is kept as the identifier written, and resolved when it is read,
+/// by a join on `entities.id`: the entity it names may be indexed after the one
+/// naming it, and a target nobody carries simply joins to nothing. A link to
+/// itself says nothing and is not kept.
+pub(crate) fn edges_of(entity: &Entity) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    match entity {
+        Entity::Task(t) => {
+            out.extend(t.blocked_by.iter().map(|b| ("blocked_by", b.to_string())));
+        }
+        Entity::Adr(a) => {
+            out.extend(a.supersedes.iter().map(|s| ("supersedes", s.to_string())));
+            out.extend(a.amends.iter().map(|m| ("amends", m.to_string())));
+        }
+        Entity::Spec(s) => {
+            out.extend(s.supersedes.iter().map(|x| ("supersedes", x.to_string())));
+            out.extend(s.references.iter().map(|r| ("references", r.to_string())));
+        }
+        Entity::Log(l) => out.push(("about", l.about.to_string())),
+    }
+    for prose in crate::human::prose_of(entity) {
+        for cited in crate::human::minted_identifiers_in(prose) {
+            out.push(("cites", cited.to_string()));
+        }
+    }
+    let own = entity.id().to_string();
+    out.retain(|(_, target)| target != &own);
+    out
 }
 
 /// Removes the searchable rows of these entities, **one rowid at a time and by
