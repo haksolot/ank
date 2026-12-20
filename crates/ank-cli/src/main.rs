@@ -55,13 +55,55 @@ mod verify;
 
 fn main() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::io::stdout();
     // Detected here and nowhere else: this is the only place that knows what
     // the process was actually attached to, and answering the question once
     // keeps every verb downstream from asking it differently (§4).
     let style = style::detect();
+    // `std::env::args` panics on an argument that is not Unicode and the
+    // process exits 101, a code the table does not hold (GitHub #873). Read
+    // the arguments as the OS hands them and refuse the first that is not.
+    let argv = match unicode_args(std::env::args_os().skip(1).collect()) {
+        Ok(argv) => argv,
+        Err((err, json)) => {
+            if json {
+                eprintln!("{}", err.render_json());
+            } else {
+                eprintln!("{}", err.render_styled(style.on_stderr()));
+            }
+            std::process::exit(err.code.code());
+        }
+    };
     // The one bare integer in the tool, and it is where the type has to end:
     // `exit` takes an `i32` (§4, ADR-6fd69efb629c).
     std::process::exit(cli::run(&argv, &cwd, &mut out, style).code());
+}
+
+/// The arguments as strings, or the refusal of the first one that is not
+/// Unicode, with whether the call asked for `--json` so the refusal is written
+/// the way the caller reads it. One line either way: no hint, since no command
+/// repairs an argument the shell built.
+fn unicode_args(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, (cli::CliError, bool)> {
+    let json = args
+        .iter()
+        .take_while(|a| a.as_os_str() != "--")
+        .any(|a| a == "--json" || a == "-j");
+    let mut argv = Vec::with_capacity(args.len());
+    for (n, arg) in args.into_iter().enumerate() {
+        match arg.into_string() {
+            Ok(s) => argv.push(s),
+            Err(raw) => {
+                let err = cli::CliError::new(
+                    ank_contract::ExitCode::Generic,
+                    format!(
+                        "argument {} is not valid Unicode: '{}'",
+                        n + 1,
+                        raw.to_string_lossy()
+                    ),
+                );
+                return Err((err, json));
+            }
+        }
+    }
+    Ok(argv)
 }
