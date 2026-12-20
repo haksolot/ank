@@ -1,0 +1,66 @@
+# Temporary: measures flake.nix for TASK-21e49da0dd41 and is deleted before
+# that task closes.
+name: probe-flake
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  flake:
+    if: github.head_ref == 'task/21e4-flake'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      BRANCH: ${{ github.head_ref }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: nix version
+        run: nix --version
+      - name: lock when no flake.lock is committed
+        if: hashFiles('flake.lock') == ''
+        run: nix flake lock && cat flake.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: hashFiles('flake.lock') != ''
+        with:
+          name: flake-lock-${{ matrix.os }}
+          path: flake.lock
+      - name: nix flake check
+        run: nix flake check --print-build-logs
+      - name: nix run from the branch prints the version of the tree
+        run: |
+          want=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/ank-cli/Cargo.toml | head -1)
+          rev=$(nix flake metadata "github:haksolot/ank/$BRANCH" --refresh --json | sed -n 's/.*"revision":"\([0-9a-f]*\)".*/\1/p')
+          echo "remote revision $rev, run head $HEAD_SHA"
+          test "$rev" = "$HEAD_SHA"
+          out=$(nix run "github:haksolot/ank/$BRANCH" -- --version)
+          echo "$out"
+          case "$out" in "ank $want "*) ;; *) echo "expected ank $want"; exit 1 ;; esac
+      - name: nix profile install, list, upgrade
+        run: |
+          nix profile install "github:haksolot/ank/$BRANCH"
+          nix profile list
+          ank --version
+          readlink -f "$(command -v ank)"
+          nix profile upgrade ank
+          nix profile list
+      - name: mise use github:haksolot/ank
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://mise.run | sh
+          export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+          cd "$(mktemp -d)"
+          mise use github:haksolot/ank
+          cat mise.toml
+          mise x -- ank --version
