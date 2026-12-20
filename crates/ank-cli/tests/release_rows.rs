@@ -15,6 +15,12 @@
 //! file already uses, and a file that changes that shape fails loudly rather
 //! than comparing an empty list with another.
 
+// The formula and the manifest the release derives (TASK-733b9c3b636a): a
+// module of this one, declared by path, because the archives they name are
+// the rows this file holds together.
+#[path = "manifests.rs"]
+mod manifests;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -273,5 +279,31 @@ fn linux_arm64_is_built_installed_and_resolved() {
     assert!(
         manifest.contains("\"arm64\""),
         "the package declares no arm64 cpu"
+    );
+}
+
+/// Every archive the release builds is installed by the Homebrew formula or
+/// the Scoop manifest, and by exactly one of them: a row added to the matrix
+/// and not to `manifests.sh` is a platform `brew` or `scoop` cannot reach.
+#[test]
+fn every_archive_the_release_builds_is_named_by_the_formula_or_the_manifest() {
+    let release = read(".github/workflows/release.yml");
+    let built = values(&job("release.yml", &release, "build"), "target");
+    let formula = read("Formula/ank.rb");
+    let manifest = read("bucket/ank.json");
+    for target in &built {
+        let needle = format!("-{target}.");
+        let in_formula = formula.contains(&needle);
+        let in_manifest = manifest.contains(&needle);
+        assert!(
+            in_formula != in_manifest,
+            "{target}: in the formula {in_formula}, in the manifest {in_manifest}"
+        );
+        assert_eq!(in_manifest, target.contains("windows"), "{target}");
+    }
+    assert_eq!(
+        formula.matches("url \"").count() + manifest.matches("\"url\"").count(),
+        built.len(),
+        "the formula and the manifest name an archive the release does not build"
     );
 }

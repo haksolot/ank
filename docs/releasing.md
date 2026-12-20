@@ -56,7 +56,9 @@ The alternative is discovering that the release pipeline is broken at the moment
 you use it, on a tag you then have to delete, and a tag is the one thing here
 that is awkward to take back. On a dispatch the version job says there is no tag
 to compare and skips the comparison, the five builds and the four npm smoke
-tests run in full, and the two publish jobs do not start.
+tests run in full, the manifests job derives the Homebrew formula and the Scoop
+manifest from the archives the dispatch built and keeps them as an artifact,
+and the two publish jobs do not start.
 
 ## Tag
 
@@ -76,12 +78,16 @@ What the run then does, in order:
    `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` on an arm64
    runner, `aarch64-apple-darwin`, `x86_64-apple-darwin` on an Intel runner,
    and `x86_64-pc-windows-msvc`, each with a `.sha256`.
-3. **npm smoke** installs the assembled packages from their tarballs on four
+3. **manifests** rewrites `Formula/ank.rb` and `bucket/ank.json` with
+   `.github/scripts/manifests.sh`, from the version and the five `.sha256`
+   files the build wrote.
+4. **npm smoke** installs the assembled packages from their tarballs on four
    platforms and checks the wrapper answers like the binary.
-4. **publish** creates the GitHub release from the five archives, only once
+5. **publish** creates the GitHub release from the five archives, only once
    every build row passed. A release carrying four targets out of five would
-   look complete.
-5. **publish-npm** publishes the four platform packages and then the wrapper,
+   look complete. It then pushes the rewritten formula and manifest to the
+   branch `manifests/v<version>`, and stops there.
+6. **publish-npm** publishes the four platform packages and then the wrapper,
    only once every smoke row agrees.
 
 A version with a prerelease suffix, `v0.9.0-rc1`, publishes under the npm
@@ -132,7 +138,18 @@ tag.
 
 ## After the release
 
+Open and merge the pull request from `manifests/v<version>`. That branch carries
+`Formula/ank.rb` and `bucket/ank.json` for the new release, and `publish` opens
+no pull request itself: one opened under the workflow's own token would start
+no CI, and `main` takes no direct push. The job summary of the run links the
+comparison; from a shell:
+
+    gh pr create --fill --base main --head manifests/v<version>
+    gh pr merge --merge manifests/v<version>
+
+Until it merges, `brew` and `scoop` install the release before. A prerelease
+pushes no branch, since both install releases alone.
+
 `ank update --check` against the new tag should report it as latest, and the
-installers read the release page directly, so both routes serve it as soon as
-the release exists. Nothing else is published: no package manager ships ank
-([Install](install.md#the-binary) says why).
+installers read the release page directly, so both of them serve it as soon as
+the release exists.
