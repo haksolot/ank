@@ -273,7 +273,7 @@ fn help_order() -> Vec<String> {
 /// was edited, in the same commit.
 ///
 /// `skills` was declared here ahead of the ratification of the §4 document
-/// that lists it, now SPEC-6d686a1a24b0, and left in the commit of
+/// that lists it, now SPEC-49a0cb7a7bea, and left in the commit of
 /// TASK-544ec9655570 that ships it.
 ///
 /// `update` was declared here ahead of the ratification of the §4 document
@@ -285,11 +285,11 @@ fn help_order() -> Vec<String> {
 /// of TASK-97fd1992567a that ships it.
 ///
 /// `signers` was declared here because the §4 document that lists it, now
-/// SPEC-6d686a1a24b0, declared it ahead of its dispatch (ADR-5c6db7a161b8),
+/// SPEC-49a0cb7a7bea, declared it ahead of its dispatch (ADR-5c6db7a161b8),
 /// and it left in the commit of TASK-3a7a73ccf2b7 that ships it.
 ///
 /// `hooks` was declared here ahead of the ratification of the §4 document that
-/// lists it, SPEC-6d686a1a24b0 (ADR-67f7abf3657e, ADR-43cbb20dcbf1), and left
+/// lists it, SPEC-49a0cb7a7bea (ADR-67f7abf3657e, ADR-43cbb20dcbf1), and left
 /// in the commit of TASK-f248037e8bab that ships it.
 const NOT_YET_DISPATCHED: [&str; 0] = [];
 

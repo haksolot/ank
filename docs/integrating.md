@@ -211,9 +211,9 @@ is the line `warning: <message>`, followed by a `  -> ` line per command.
 maintain by hand. Four flags are on nearly every verb, and what each one does is
 worth stating once.
 
-**`--json`, short `-j`**, on all 29 verbs. One line on stdout, never coloured.
+**`--json`, short `-j`**, on all 34 verbs. One line on stdout, never coloured.
 
-**`--quiet`, short `-q`**, on all 29 verbs, and it *empties* stdout rather than
+**`--quiet`, short `-q`**, on all 34 verbs, and it *empties* stdout rather than
 shortening it: `ank check` printed 340 bytes on one corpus, `ank check --quiet`
 printed 0, and both exited 0. What is left is the exit code, which is the point
 -- a caller that only routes on the code pays for no output at all. It does not
@@ -221,7 +221,7 @@ silence a refusal: `ank show TASK-9999 --quiet` still puts `error[2]` on stderr
 and still exits 2. `--json` wins over it, so `--quiet --json` is still a
 document.
 
-**`--repo <path>`, short `-r`**, on 27 verbs: which corpus. `init` refuses it by
+**`--repo <path>`, short `-r`**, on 32 verbs: which corpus. `init` refuses it by
 name, and `watch` takes its corpora from [its own declaration](watch.md).
 
 **`--worktree <path>`, no short form**, on every verb but `watch`: which *tree*

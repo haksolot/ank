@@ -5,13 +5,18 @@ slug: the-cli-surface
 title: The CLI surface
 created: 2026-12-20T13:22:03Z
 author: claude-code/opus-5.5+task-b21c-specs
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/**
 references: [SPEC-a13982bca401, SPEC-a1234da5449a, ADR-e1d750884b82, ADR-a8f9c603a0e7, ADR-52bb0da2023a, ADR-64f32c74a0f9, ADR-467ce7e9cda1, ADR-4b45f344344f, ADR-5c6db7a161b8, ADR-c621cb9c6739, SPEC-558c07ebae8e, SPEC-a1b14070012d, ADR-aaee5307b34c, ADR-b6fe84504ff2, ADR-43cbb20dcbf1, ADR-89c1e7146fe5, ADR-0f4248812651, ADR-b108b24202ed, ADR-4d9fb7375dc1, ADR-eae4a2a41862, ADR-67f7abf3657e, ADR-62243a3a8ab5]
 supersedes: SPEC-6d686a1a24b0
+ratified: 002586e41ecb
+anchor: c496581023c4109d062860d750c34ec5b118181b
+verified:
+  - by: haksolot@vmi3223161
+    at: 2026-12-20T14:37:40Z
 schema: 4
-version: 1
+version: 2
 ---
 
 One of the ten documents that carry the Ank specification (ADR-5a690829388d).

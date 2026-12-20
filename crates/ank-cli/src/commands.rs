@@ -3273,6 +3273,542 @@ pub fn preview(entity: &Entity) -> String {
     serialize_entity(entity)
 }
 
+// ---------------------------------------------------------------------------
+// recall (ADR-67f7abf3657e, ADR-62243a3a8ab5, TASK-a510c7672b73)
+// ---------------------------------------------------------------------------
+
+/// The first line of every page `recall` prints, and the reason the verb can sit
+/// beside `context` without being mistaken for it.
+const RECALL_PLANE: &str = "nothing below binds: recall informs, and ank context is what binds";
+
+/// The rows a page shows when `--limit` does not say.
+const RECALL_LIMIT: usize = 8;
+
+/// The distinct terms a formulation keeps, at most.
+const RECALL_MAX_TERMS: usize = 64;
+
+/// Reciprocal rank fusion's constant, the value its authors measured and the
+/// one the 2026-12-06 bench used.
+const RRF_K: u64 = 60;
+
+/// What a rank is worth is `RRF_SCALE / (RRF_K + rank)`, in integers: a float
+/// sum could order two rows differently on two machines, and the criterion is
+/// that two runs print one order.
+const RRF_SCALE: u64 = 1_000_000_000_000;
+
+/// The English stop words a formulation is stripped of, compiled in and never
+/// configured, so that one question is one search on every machine. Words that
+/// carry no subject: what is left of "why is the index rebuilt" is what the
+/// corpus can match.
+const STOP_WORDS: &str = "\
+    a about above after again against all am an and any are as at be because \
+    been before being below between both but by can could did do does doing down \
+    during each few for from further had has have having he her here hers \
+    herself him himself his how i if in into is it its itself just me might more \
+    most must my myself no nor not now of off on once only or other our ours \
+    ourselves out over own same shall she should so some such than that the \
+    their theirs them themselves then there these they this those through to too \
+    under until up very was we were what when where which while who whom why \
+    will with would you your yours yourself yourselves";
+
+/// One formulation: the text as given and the terms searched for it.
+struct Formulation {
+    text: String,
+    terms: Vec<String>,
+}
+
+/// Lowercased, split where the index's tokenizer splits (anything that is not
+/// a letter or a digit), stripped of [`STOP_WORDS`], deduplicated in the order
+/// the words came, and capped at [`RECALL_MAX_TERMS`].
+fn recall_terms(text: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        let word = word.to_lowercase();
+        if STOP_WORDS.split_whitespace().any(|w| w == word) || terms.contains(&word) {
+            continue;
+        }
+        terms.push(word);
+        if terms.len() == RECALL_MAX_TERMS {
+            break;
+        }
+    }
+    terms
+}
+
+/// Whether a word is an entity identifier, `<PREFIX><hex>` with an optional
+/// `@<peer>`, the short forms included: what `--task` removes from the text it
+/// searches with, since an identifier names a document and is no word of the
+/// question.
+fn is_identifier(word: &str) -> bool {
+    let id = word.split('@').next().unwrap_or_default();
+    ank_core::KINDS.iter().any(|k| {
+        id.strip_prefix(k.prefix)
+            .is_some_and(|hex| hex.len() >= 4 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+    })
+}
+
+/// `text` with every identifier taken out, word by word.
+fn without_identifiers(text: &str) -> String {
+    text.split_whitespace()
+        .filter(|w| {
+            !is_identifier(w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '@'))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One row of the fused answer.
+struct Fused {
+    hit: crate::index::Recalled,
+    /// The declared peer the row lives in, `None` for this corpus.
+    peer: Option<String>,
+    score: u64,
+    /// Each formulation that found it, 1-based, with the rank it had there.
+    found_by: Vec<(usize, usize)>,
+}
+
+impl Fused {
+    fn address(&self) -> String {
+        match &self.peer {
+            Some(p) => format!("{}@{p}", self.hit.row.id),
+            None => self.hit.row.id.to_string(),
+        }
+    }
+
+    /// Each term the formulations that found it searched for, with the columns
+    /// it occurs in, in the order the formulations name them.
+    fn matched(&self, formulations: &[Formulation]) -> Vec<(String, Vec<&'static str>)> {
+        let tokens: Vec<HashSet<String>> = self
+            .hit
+            .columns
+            .iter()
+            .map(|c| {
+                c.split(|ch: char| !ch.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_lowercase)
+                    .collect()
+            })
+            .collect();
+        let mut out: Vec<(String, Vec<&'static str>)> = Vec::new();
+        for (n, _) in &self.found_by {
+            for term in &formulations[n - 1].terms {
+                if out.iter().any(|(t, _)| t == term) {
+                    continue;
+                }
+                let columns: Vec<&'static str> = crate::index::RECALL_COLUMNS
+                    .iter()
+                    .zip(&tokens)
+                    .filter(|(_, set)| set.contains(term))
+                    .map(|(name, _)| *name)
+                    .collect();
+                if !columns.is_empty() {
+                    out.push((term.clone(), columns));
+                }
+            }
+        }
+        out
+    }
+
+    /// A window of the matched text around the first term that matched it: the
+    /// criterion where a term matched there, the title otherwise.
+    fn excerpt(&self, matched: &[(String, Vec<&'static str>)]) -> String {
+        let column = if matched.iter().any(|(_, c)| c.contains(&"criteria")) {
+            3
+        } else {
+            1
+        };
+        let text = &self.hit.columns[column];
+        let terms: Vec<&str> = matched
+            .iter()
+            .filter(|(_, c)| c.contains(&crate::index::RECALL_COLUMNS[column]))
+            .map(|(t, _)| t.as_str())
+            .collect();
+        let at = word_offsets(text)
+            .into_iter()
+            .find(|(_, w)| terms.contains(&w.to_lowercase().as_str()))
+            .map_or(0, |(at, _)| at);
+        excerpt_at(text, at)
+    }
+}
+
+/// Every word of `text` with its byte offset.
+fn word_offsets(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                out.push((s, &text[s..i]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push((s, &text[s..]));
+    }
+    out
+}
+
+/// About 160 characters of `text` around byte `at`, on one line, opening a
+/// little before the word so it reads in context, and marked `...` where it
+/// was cut.
+fn excerpt_at(text: &str, at: usize) -> String {
+    const BEFORE: usize = 40;
+    const WIDTH: usize = 160;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let pos = chars.iter().position(|(i, _)| *i >= at).unwrap_or(0);
+    let mut start = pos.saturating_sub(BEFORE);
+    // Open on a word boundary rather than in the middle of one.
+    while start > 0 && start < pos && !chars[start - 1].1.is_whitespace() {
+        start += 1;
+    }
+    let end = (start + WIDTH).min(chars.len());
+    let body: String = chars[start..end].iter().map(|(_, c)| *c).collect();
+    let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "{}{body}{}",
+        if start > 0 { "..." } else { "" },
+        if end < chars.len() { "..." } else { "" }
+    )
+}
+
+/// Reciprocal rank fusion over every list a formulation produced, in this
+/// corpus and in each peer: a row's score is the sum, over the lists it is in,
+/// of `RRF_SCALE / (RRF_K + rank)`. Ordered by score, best first, and by the
+/// address breaking ties.
+fn fuse(lists: Vec<(usize, Option<String>, Vec<crate::index::Recalled>)>) -> Vec<Fused> {
+    let mut by: HashMap<String, Fused> = HashMap::new();
+    for (n, peer, hits) in lists {
+        for (i, hit) in hits.into_iter().enumerate() {
+            let rank = i + 1;
+            let gain = RRF_SCALE / (RRF_K + rank as u64);
+            let key = match &peer {
+                Some(p) => format!("{}@{p}", hit.row.id),
+                None => hit.row.id.to_string(),
+            };
+            let row = by.entry(key).or_insert_with(|| Fused {
+                hit,
+                peer: peer.clone(),
+                score: 0,
+                found_by: Vec::new(),
+            });
+            row.score += gain;
+            row.found_by.push((n, rank));
+        }
+    }
+    let mut out: Vec<Fused> = by.into_values().collect();
+    for f in &mut out {
+        f.found_by.sort();
+    }
+    out.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.address().cmp(&b.address()))
+    });
+    out
+}
+
+/// `ank recall <query>...`: ranks what the corpus holds for a question put in
+/// words, and binds nothing (ADR-62243a3a8ab5).
+///
+/// **Reads, and writes nothing**: no entity file, no ref, no claim renewed. The
+/// only file it can move is the derived index, as every reader does.
+pub fn recall(
+    inv: &Invocation,
+    repo: &Repo,
+    cfg: &Config,
+    identity: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let store = Store::new(&repo.ank);
+    let task = inv.value("--task");
+    if task.is_some() && !inv.positionals.is_empty() {
+        return Err(CliError::new(
+            ExitCode::Generic,
+            "--task takes the place of a query, and both were given",
+        )
+        .with_hint(format!("ank recall --task {}", task.unwrap_or_default())));
+    }
+    let limit = match inv.value("--limit") {
+        Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
+            CliError::new(
+                ExitCode::Generic,
+                format!("--limit is not a number: '{raw}'"),
+            )
+            .with_hint("ank recall \"<question>\" --limit 8")
+        })?,
+        None => RECALL_LIMIT,
+    };
+    let texts: Vec<String> = match task {
+        Some(raw) => {
+            let id = store.resolve_with_archive(raw.trim())?;
+            match store.load_with_archive(&id)?.entity {
+                Entity::Task(t) => vec![without_identifiers(&format!(
+                    "{} {}",
+                    t.title,
+                    t.done_criteria.unwrap_or_default()
+                ))],
+                _ => {
+                    return Err(CliError::new(
+                        ExitCode::NotFound,
+                        format!("{id} is not a task, and --task takes the text of one"),
+                    )
+                    .with_hint(format!("ank find --type task {}", id)))
+                }
+            }
+        }
+        None => inv.positionals.clone(),
+    };
+    if texts.is_empty() {
+        return Err(CliError::new(
+            ExitCode::Prerequisite,
+            "recall needs a question: each argument is one formulation of it",
+        )
+        .with_hint(
+            "ank recall \"<question>\" \"<the same question in other words>\"\n  -> ank recall --task <id>",
+        ));
+    }
+    let formulations: Vec<Formulation> = texts
+        .into_iter()
+        .map(|text| Formulation {
+            terms: recall_terms(&text),
+            text,
+        })
+        .collect();
+
+    let index = if inv.has("--all") {
+        Index::open_with_archive(&repo.ank)?
+    } else {
+        Index::open(&repo.ank)?
+    };
+    let path_filter = match inv.value("--scope") {
+        Some(raw) => {
+            let normal = context::normalised(raw, repo, "ank recall --scope")?;
+            (!normal.is_empty()).then_some(normal)
+        }
+        None => None,
+    };
+
+    // **What context already serves the caller is named apart** and never
+    // ranked (ADR-62243a3a8ab5): under a claim held by this identity, the ADRs
+    // whose constraint the claim's context carries, computed by the function
+    // the claim hashes, so the two can never disagree about which.
+    let coord = context::coordination(&repo.corpus, &mut Vec::new())?;
+    let served: HashSet<String> = match context::held_in(&coord, identity) {
+        Some(held) => match store.load(&held).map(|l| l.entity) {
+            Ok(Entity::Task(t)) => {
+                let adrs = claim::binding_on(&store, &index, repo, &t)?;
+                claim::constraints_among(&adrs, repo, &t)?
+                    .applicable
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect()
+            }
+            _ => HashSet::new(),
+        },
+        None => HashSet::new(),
+    };
+
+    let mut lists = Vec::new();
+    let mut apart: Vec<Row> = Vec::new();
+    for (i, f) in formulations.iter().enumerate() {
+        let mut hits = Vec::new();
+        for hit in index.recall(&f.terms)? {
+            if let Some(p) = path_filter.as_deref() {
+                if !scope_touches(&hit.row.scope, p) {
+                    continue;
+                }
+            }
+            if served.contains(&hit.row.id.to_string()) {
+                if !apart.iter().any(|r| r.id == hit.row.id) {
+                    apart.push(hit.row.clone());
+                }
+                continue;
+            }
+            hits.push(hit);
+        }
+        lists.push((i + 1, None, hits));
+    }
+    apart.sort_by_key(|r| r.id.to_string());
+
+    // **Each declared peer's rows**, read at its default branch through an
+    // index held in memory, and addressed `<id>@<peer>` (ADR-67f7abf3657e).
+    // `--scope` is a path of this checkout and narrows this corpus only.
+    if inv.has("--peers") {
+        let (peers, mut warnings) = crate::repo::peers_of(repo, cfg);
+        for peer in peers {
+            let read = (|| -> Result<Vec<_>> {
+                let index = Index::in_memory(&peer.repo.ank)?;
+                formulations
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| Ok((i + 1, Some(peer.name.clone()), index.recall(&f.terms)?)))
+                    .collect()
+            })();
+            match read {
+                Ok(found) => lists.extend(found),
+                Err(_) => warnings.push(format!(
+                    "peer '{}' could not be read, answered without it (ank --repo {} check)",
+                    peer.name,
+                    peer.repo.corpus.display()
+                )),
+            }
+        }
+        if !inv.quiet() {
+            for w in &warnings {
+                crate::cli::warn(crate::style::PLAIN, w, &[], None);
+            }
+        }
+    }
+
+    let fused = fuse(lists);
+    let total = fused.len();
+    let shown = total.min(limit);
+
+    if inv.json() {
+        let rows: Vec<String> = fused[..shown]
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let matched = f.matched(&formulations);
+                let excerpt = f.excerpt(&matched);
+                Obj::new()
+                    .str("id", &f.hit.row.id.to_string())
+                    .opt_str("peer", f.peer.as_deref())
+                    .str("kind", f.hit.row.kind.as_str())
+                    .str("status", &f.hit.row.status)
+                    .str("title", &f.hit.row.title)
+                    .num("rank", i + 1)
+                    .num("score", f.score)
+                    .bool("binding", false)
+                    .array(
+                        "found_by",
+                        f.found_by
+                            .iter()
+                            .map(|(n, r)| Obj::new().num("formulation", n).num("rank", r).finish()),
+                    )
+                    .array(
+                        "matched",
+                        matched
+                            .iter()
+                            .map(|(t, c)| Obj::new().str("term", t).strings("columns", c).finish()),
+                    )
+                    .str("excerpt", &excerpt)
+                    .finish()
+            })
+            .collect();
+        let doc = Obj::document()
+            .str("plane", "informative")
+            .bool("binding", false)
+            .opt_str("corpus", crate::repo::identity(&repo.corpus).as_deref())
+            .array(
+                "formulations",
+                formulations.iter().map(|f| {
+                    Obj::new()
+                        .str("text", &f.text)
+                        .strings("terms", &f.terms)
+                        .finish()
+                }),
+            )
+            .num("total", total)
+            .num("shown", shown)
+            .array("results", rows)
+            .array(
+                "served",
+                apart.iter().map(|r| {
+                    Obj::new()
+                        .str("id", &r.id.to_string())
+                        .str("kind", r.kind.as_str())
+                        .str("status", &r.status)
+                        .str("title", &r.title)
+                        .bool("binding", false)
+                        .finish()
+                }),
+            )
+            .finish();
+        let _ = writeln!(out, "{doc}");
+        return Ok(ExitCode::Ok);
+    }
+    if inv.quiet() {
+        return Ok(ExitCode::Ok);
+    }
+
+    // **The page is the human reader's, and it fits the budget** (§5,
+    // ADR-3e6ce108edcd): cards are added while they fit, one always does, and
+    // a cut says how many rows there were.
+    let mut page = String::new();
+    page.push_str(RECALL_PLANE);
+    page.push('\n');
+    for (i, f) in formulations.iter().enumerate() {
+        page.push_str(&format!(
+            "#{} {}\n",
+            i + 1,
+            if f.terms.is_empty() {
+                "(nothing left to search for once stop words are removed)".to_string()
+            } else {
+                f.terms.join(" ")
+            }
+        ));
+    }
+    let mut printed = 0usize;
+    for f in &fused[..shown] {
+        let matched = f.matched(&formulations);
+        let card = format!(
+            "\n{}  {}  {}  {}\n  matched  {}\n  found by {}\n  > {}\n",
+            f.address(),
+            f.hit.row.kind.as_str(),
+            f.hit.row.status,
+            f.hit.row.title,
+            matched
+                .iter()
+                .map(|(t, c)| format!("{t} ({})", c.join(", ")))
+                .collect::<Vec<_>>()
+                .join(", "),
+            f.found_by
+                .iter()
+                .map(|(n, _)| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            f.excerpt(&matched),
+        );
+        if printed > 0 && page.chars().count() + card.chars().count() > cfg.context_budget {
+            break;
+        }
+        page.push_str(&card);
+        printed += 1;
+    }
+    if total == 0 && apart.is_empty() {
+        page.push_str("no match\n");
+    }
+    if total > printed {
+        page.push_str(&format!(
+            "\n+{} more of {total}, --json lists up to --limit whole, or narrow with --scope <path>\n",
+            total - printed
+        ));
+    }
+    if !apart.is_empty() {
+        page.push_str(
+            "\nank context already serves these to the claim you hold, listed apart and not ranked:\n",
+        );
+        for r in &apart {
+            page.push_str(&format!(
+                "  {}  {}  {}  {}\n",
+                r.id,
+                r.kind.as_str(),
+                r.status,
+                r.title
+            ));
+        }
+    }
+    let _ = out.write_all(page.as_bytes());
+    Ok(ExitCode::Ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

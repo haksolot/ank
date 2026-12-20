@@ -237,6 +237,56 @@ const CONTEXT_SINCE_OUT: &[Field] = &[
     f("warnings", Type::Strings),
 ];
 
+/// `recall --json`: every row the fused ranking holds up to `--limit`, whatever
+/// the budget, and the plane it belongs to said twice, once on the document and
+/// once on every row (ADR-62243a3a8ab5): nothing in it binds, and `context` is
+/// what does. `rank` is the row's place after fusion, `score` the fused value it
+/// was ordered by, an integer sum of 10^12 / (60 + rank in a formulation).
+/// `served` lists, apart and unranked, the ADRs `context` already serves the
+/// caller's held claim, and is empty with no claim held.
+const RECALL_ROW: &[Field] = &[
+    f("id", Type::Str),
+    opt("peer", Type::Str),
+    f("kind", Type::Str),
+    f("status", Type::Str),
+    f("title", Type::Str),
+    f("rank", Type::Num),
+    f("score", Type::Num),
+    f("binding", Type::Bool),
+    f(
+        "found_by",
+        Type::Array(&[f("formulation", Type::Num), f("rank", Type::Num)]),
+    ),
+    f(
+        "matched",
+        Type::Array(&[f("term", Type::Str), f("columns", Type::Strings)]),
+    ),
+    f("excerpt", Type::Str),
+];
+
+const RECALL_OUT: &[Field] = &[
+    f("plane", Type::Str),
+    f("binding", Type::Bool),
+    opt("corpus", Type::Str),
+    f(
+        "formulations",
+        Type::Array(&[f("text", Type::Str), f("terms", Type::Strings)]),
+    ),
+    f("total", Type::Num),
+    f("shown", Type::Num),
+    f("results", Type::Array(RECALL_ROW)),
+    f(
+        "served",
+        Type::Array(&[
+            f("id", Type::Str),
+            f("kind", Type::Str),
+            f("status", Type::Str),
+            f("title", Type::Str),
+            f("binding", Type::Bool),
+        ]),
+    ),
+];
+
 /// An entity row as `scope` and `find` render one.
 const ROW: &[Field] = &[
     f("id", Type::Str),
@@ -935,7 +985,7 @@ const fn refuses(code: ExitCode, when: &'static str) -> Refusal {
 /// The refusal every path-taking verb performs, declared once and named six
 /// times.
 ///
-/// SPEC-6d686a1a24b0 states it for all of them at once — a path naming nothing
+/// SPEC-49a0cb7a7bea states it for all of them at once — a path naming nothing
 /// inside the repository, because it is absolute or because it climbs above the
 /// root, is refused with the command to run next and never answered — and the
 /// six verbs reach it through one helper, `context::normalised`. One sentence
@@ -1886,6 +1936,48 @@ pub const COMMANDS: &[CommandSpec] = &[
             // list of names is another set of keys, in the vocabulary's order.
             when("with --type task --fields scope,blocked_by,coordination,log_total,log_last", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str), f("revision", Type::Str), f("scope", Type::Strings), f("blocked_by", Type::Strings), opt("coordination", Type::Str), f("log_total", Type::Num), opt("log_last", Type::Object(LOG_ENTRY))]))]),
         ],
+        owner_task: None,
+    },
+    // After `find`, the filter, because it is the other half of the same
+    // question asked in words (ADR-67f7abf3657e, ADR-62243a3a8ab5).
+    CommandSpec {
+        name: "recall",
+        group: "look around",
+        renews: Renews::Never,
+        writes: Writes::Nothing,
+        outside: crate::writes::Outside::Nothing,
+        destructive: false,
+        open_world: false,
+        coordinates: false,
+        summary: "ranks what the corpus holds for a question put in words, each argument one formulation; informs and never binds, context is what binds",
+        subcommands: &[],
+        kinds: &[],
+        min_positionals: 0,
+        max_positionals: usize::MAX,
+        positional_help: "<query>...",
+        flags: &[
+            flag("--task"),
+            flag("--scope"),
+            switch("--all"),
+            switch("--peers"),
+            flag("--limit"),
+        ],
+        refuses: &[
+            refuses(ExitCode::Prerequisite, "no query and no --task: there is nothing to search for"),
+            refuses(ExitCode::Generic, "--task beside a query, or --limit is not a number"),
+            refuses(ExitCode::NotFound, "--task names no entity, or one that is not a task"),
+            refuses(ExitCode::Generic, "--scope names nothing inside this repository"),
+        ],
+        notes: &[
+            "each argument is one formulation: lowercased, split into terms, stripped of a fixed English stop-word list, capped at 64 distinct terms, and searched as an OR of quoted terms ranked by bm25 with the weights find uses; a formulation left empty finds nothing",
+            "formulations are fused by reciprocal rank, k = 60, in integer arithmetic, ties broken by identifier, so two runs print one order",
+            "--task <id> takes that task's title and done_criteria as the one formulation, identifiers removed",
+            "--scope keeps the entities whose scope meets the path; --all reads the archive; --peers adds each declared peer's rows addressed <id>@<peer>; --limit sets the rows shown, 8 by default",
+            "nothing it prints binds: the page opens saying so, every --json row carries binding: false, and under a claim the ADRs context already serves are listed apart and not ranked",
+            "it writes no file and no ref, and renews no claim",
+        ],
+        refuses_globals: &[],
+        output: &[one(RECALL_OUT)],
         owner_task: None,
     },
     // After `find` and before `review`, which is where §4 puts it. Placing it
