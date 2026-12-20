@@ -1449,6 +1449,10 @@ pub fn find(
     identity: &str,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
+    // Refused before anything is read: a name outside the vocabulary, or the
+    // flag without the document it shapes, is a call to correct and not a
+    // listing to print (TASK-bc7772260435).
+    let fields = fields_named(inv)?;
     // A peer's corpus, whole as `@<peer>` or one entity as `<id>@<peer>`
     // (ADR-c23bef1cc93e).
     let raw = inv.positionals.first().map(String::as_str).unwrap_or("");
@@ -1457,10 +1461,10 @@ pub fn find(
         .filter(|n| crate::repo::is_peer_name(n))
     {
         let peer = crate::repo::open_peer(repo, cfg, name)?;
-        return find_in_peer(inv, cfg, &peer, None, out);
+        return find_in_peer(inv, cfg, &peer, None, &fields, out);
     }
     if let crate::repo::Reach::Peer(peer, prefix) = crate::repo::reach(repo, cfg, "find", raw)? {
-        return find_in_peer(inv, cfg, &peer, Some(prefix), out);
+        return find_in_peer(inv, cfg, &peer, Some(prefix), &fields, out);
     }
     let query = raw.to_ascii_lowercase();
     // `--all` is the one flag that reaches the archive (ADR-467ce7e9cda1): a
@@ -1497,8 +1501,21 @@ pub fn find(
 
     // One read of the coordination plane for the whole verb: `--free` filters
     // on it, and the listing below marks its rows from it. Two reads would be
-    // two chances to disagree about which claims were live.
-    let coord = crate::context::coordination(&repo.corpus, &mut Vec::new())?;
+    // two chances to disagree about which claims were live. The records the
+    // same read parsed are what `--fields coordination` words, as `show` words
+    // them, so naming the field costs no process (ADR-cc65f1388a71).
+    let plane = crate::context::plane(
+        &repo.corpus,
+        crate::git::Namespaces::CLAIMS,
+        &mut Vec::new(),
+    )?;
+    let coord = plane.claims;
+    let records: HashMap<EntityId, claim::Record> = plane
+        .recorded
+        .into_iter()
+        .filter(|r| !r.mirrored)
+        .map(|r| (r.id, r.record))
+        .collect();
     // The ground every live claim covers, taken while the whole corpus is still
     // in hand: a claimed task need not match the query, so this cannot be
     // derived from the hits.
@@ -1601,6 +1618,7 @@ pub fn find(
         // the coordination plane or another entity says. A client refreshes
         // with one `find` and one `show` of the ids whose revision moved.
         let revisions = index.revisions()?;
+        let store = Store::new(&repo.ank);
         // `state` beside `status`, from the plane already read above and in the
         // spelling `context --json` uses: the marker the human listing prints,
         // brackets stripped. A marker is not colour — ADR-1f70ce2c3eac keeps
@@ -1611,7 +1629,7 @@ pub fn find(
         // one, under the key it already has.
         let mut items: Vec<String> = hits[..shown.min(local_total)]
             .iter()
-            .map(|r| {
+            .map(|r| -> Result<String> {
                 let state = crate::context::marker_for(
                     &r.status,
                     crate::context::coordination_of(&coord, &r.id),
@@ -1642,17 +1660,19 @@ pub fn find(
                 // Additive, and on every row so that a row's keys never depend
                 // on its kind: `ref`, `commit`, or null where no anchor is
                 // reachable, which is every task and every log entry.
-                row.opt_str("anchored_by", anchored(r).map(|v| v.as_str()))
+                let row = row
+                    .opt_str("anchored_by", anchored(r).map(|v| v.as_str()))
                     .str(
                         "revision",
                         revisions.get(&r.id.to_string()).map_or("", String::as_str),
-                    )
-                    .finish()
+                    );
+                let words = records.get(&r.id).map(crate::human::coordination_words);
+                with_fields(row, &fields, &store, &index, r, words)
             })
-            .collect();
-        items.extend(peer_rows.iter().map(|(l, r)| {
+            .collect::<Result<_>>()?;
+        for (l, r) in &peer_rows {
             let state = context::marker_for(&r.status, context::coordination_of(&l.coord, &r.id));
-            Obj::new()
+            let row = Obj::new()
                 .str("id", &r.id.to_string())
                 .str("peer", &l.name)
                 .str("kind", r.kind.as_str())
@@ -1669,9 +1689,12 @@ pub fn find(
                     l.revisions
                         .get(&r.id.to_string())
                         .map_or("", String::as_str),
-                )
-                .finish()
-        }));
+                );
+            // A peer's claims are not `show`'s to word: over a peer, its
+            // coordination is null, and so it is here.
+            let store = Store::new(&l.ank);
+            items.push(with_fields(row, &fields, &store, &l.index, r, None)?);
+        }
         // The corpus this listing is about, in the spelling and the position
         // `status --json` already uses (ADR-621a7fd96ce1): the identity of the
         // repository, `null` for a tree with no history, which is the one
@@ -1836,6 +1859,10 @@ struct PeerListing {
     hidden: usize,
     /// Each row's revision, from the peer's own in-memory index.
     revisions: HashMap<String, String>,
+    /// That index, and the reading of the peer's `.ank/` it was built from,
+    /// which `--fields` reads the rows' files and entries out of.
+    index: Index,
+    ank: std::path::PathBuf,
 }
 
 /// Every declared peer's rows for `find --peers`, and one warning per peer
@@ -1887,6 +1914,8 @@ fn peer_listings(
                 shorts: context::shorts_of(&peer.repo)?,
                 hidden,
                 revisions: index.revisions()?,
+                index,
+                ank: peer.repo.ank.clone(),
             })
         })();
         match read {
@@ -1899,6 +1928,157 @@ fn peer_listings(
         }
     }
     Ok((out, warnings))
+}
+
+/// The three fields `find --fields` derives rather than reads off a file, in
+/// the order they close the vocabulary, each named and shaped as `show --json`
+/// names and shapes it (TASK-bc7772260435).
+const DERIVED_FIELDS: [&str; 3] = ["coordination", "log_total", "log_last"];
+
+/// Keys every row of `find --json` already carries under a frontmatter name,
+/// with the file's value: naming one adds no second key.
+const ROW_KEYS: [&str; 4] = ["id", "title", "status", "created"];
+
+/// Every name `--fields` takes: each frontmatter key the registry declares for
+/// some kind, in the registry's order, then [`DERIVED_FIELDS`]. Read off the
+/// registry and never off a corpus, so no key a row gains comes from the data
+/// (ADR-6fd69efb629c).
+pub(crate) fn field_vocabulary() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for field in ank_core::KINDS.iter().flat_map(|k| k.fields) {
+        if !names.contains(&field.name) {
+            names.push(field.name);
+        }
+    }
+    names.extend(DERIVED_FIELDS);
+    names
+}
+
+/// The fields `--fields` names, in the vocabulary's order and less the ones a
+/// row already carries; empty without the flag. Refused at exit 1 without
+/// `--json`, and for a name outside the vocabulary, naming every declared one.
+fn fields_named(inv: &Invocation) -> Result<Vec<&'static str>> {
+    let Some(raw) = inv.value("--fields") else {
+        return Ok(Vec::new());
+    };
+    if !inv.json() {
+        return Err(CliError::new(
+            ExitCode::Generic,
+            "--fields adds keys to the rows of --json, and there are none without it",
+        )
+        .with_hint(format!("ank find --json --fields {raw}")));
+    }
+    let vocabulary = field_vocabulary();
+    let asked: Vec<&str> = raw.split(',').map(str::trim).collect();
+    let unknown: Vec<&str> = asked
+        .iter()
+        .copied()
+        .filter(|n| !vocabulary.contains(n))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(CliError::new(
+            ExitCode::Generic,
+            format!(
+                "--fields names {}, which find does not declare",
+                unknown
+                    .iter()
+                    .map(|n| format!("'{n}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .with_hint(format!("the declared fields: {}", vocabulary.join(", "))));
+    }
+    Ok(vocabulary
+        .into_iter()
+        .filter(|n| asked.contains(n) && !ROW_KEYS.contains(n))
+        .collect())
+}
+
+/// `row` with the `fields` it was asked for, then closed. A frontmatter key
+/// carries the value the entity's file holds and is omitted where the file's
+/// kind declares no such key or holds nothing under it; `coordination` is
+/// `words`, and `log_total` and `log_last` are the work trace `show` lists.
+///
+/// Files only: the entity and its entries are read from the store, and nothing
+/// here asks git anything (ADR-cc65f1388a71).
+fn with_fields(
+    row: Obj,
+    fields: &[&'static str],
+    store: &Store,
+    index: &Index,
+    r: &Row,
+    words: Option<String>,
+) -> Result<String> {
+    if fields.is_empty() {
+        return Ok(row.finish());
+    }
+    let entity = store.load_with_archive(&r.id)?.entity;
+    let mut trace: Option<Vec<Entry>> = None;
+    let mut row = row;
+    for &name in fields {
+        row = match name {
+            "coordination" => row.opt_str(name, words.as_deref()),
+            "log_total" | "log_last" => {
+                if trace.is_none() {
+                    trace = Some(crate::human::work_trace(store, index, &entity)?.0);
+                }
+                let trace = trace.as_deref().unwrap_or_default();
+                match name {
+                    "log_total" => row.num(name, trace.len()),
+                    _ => match trace.last() {
+                        Some(e) => row.raw(name, &crate::human::entry_json(e)),
+                        None => row.null(name),
+                    },
+                }
+            }
+            _ => match field_json(&entity, name) {
+                Some(json) => row.raw(name, &json),
+                None => row,
+            },
+        };
+    }
+    Ok(row.finish())
+}
+
+/// The value `entity`'s file holds under the frontmatter key `name`, as JSON,
+/// or `None` where its kind declares no such key or the file holds nothing
+/// there. An integer is a number, a list an array, a proof or a reading an
+/// object with the keys the file writes, in its order.
+fn field_json(entity: &Entity, name: &str) -> Option<String> {
+    use ank_core::registry::{FieldValue, Form};
+    use ank_core::Fields;
+    let spec = entity.kind_spec().fields.iter().find(|f| f.name == name)?;
+    Some(match entity.field_value(name)? {
+        FieldValue::Bare(v) if spec.form == Form::Integer => v,
+        FieldValue::Bare(v) => crate::json::string(&v),
+        FieldValue::Scalar(v) | FieldValue::Block(v) => crate::json::string(v),
+        FieldValue::Flow(v) => crate::json::strings(&v),
+        FieldValue::Seq(v) => crate::json::strings(v),
+        FieldValue::Proofs(proofs) => crate::json::array(proofs.iter().map(|p| {
+            let mut o = Obj::new()
+                .str("type", p.proof_type.as_str())
+                .str("ref", &p.reference);
+            for (key, value) in [
+                ("tree", p.tree.as_deref()),
+                ("criteria", p.criteria.as_deref()),
+                ("verifier", p.verifier.as_deref()),
+                ("via", p.via.map(|v| v.as_str())),
+                ("reused", p.reused.as_deref()),
+                ("by", p.by.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    o = o.str(key, value);
+                }
+            }
+            o.finish()
+        })),
+        FieldValue::Readings(readings) => crate::json::array(
+            readings
+                .iter()
+                .map(|v| Obj::new().str("by", &v.by).str("at", &v.at).finish()),
+        ),
+    })
 }
 
 /// `find` over a declared peer: the entity `prefix` names, or the whole corpus
@@ -1917,12 +2097,14 @@ fn find_in_peer(
     cfg: &Config,
     peer: &crate::repo::Peer,
     prefix: Option<&str>,
+    fields: &[&'static str],
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let kind_filter = kind_filter(inv)?;
     let status_filter = inv.value("--status").map(|s| s.to_ascii_lowercase());
     let store = Store::new(&peer.repo.ank);
-    let all = Index::in_memory(&peer.repo.ank)?.all()?;
+    let index = Index::in_memory(&peer.repo.ank)?;
+    let all = index.all()?;
     let wanted = prefix.and_then(|p| store.resolve(p).ok());
     let hits: Vec<&Row> = all
         .iter()
@@ -1946,16 +2128,16 @@ fn find_in_peer(
         let items: Vec<String> = hits[..shown]
             .iter()
             .map(|r| {
-                Obj::new()
+                let row = Obj::new()
                     .str("id", &r.id.to_string())
                     .str("peer", name)
                     .str("kind", r.kind.as_str())
                     .str("status", &r.status.to_string())
                     .str("title", &r.title)
-                    .str("created", &r.created)
-                    .finish()
+                    .str("created", &r.created);
+                with_fields(row, fields, &store, &index, r, None)
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let doc = Obj::document()
             .str("peer", name)
             .num("total", total)

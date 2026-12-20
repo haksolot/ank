@@ -11116,23 +11116,7 @@ fn show_in(
                 .filter(|t| t.tag == r.sha)
         })
         .and_then(|t| t.reanchors);
-    // The entries about this entity, of whatever kind it is: an ADR carries
-    // them too (ADR-25f977377fa0).
-    let mut log = crate::entries::about(&store, index, &loaded.entity)?;
-    // A body still carrying its own `## Log` section has just been printed
-    // above, byte for byte, as part of the entity — so those lines get no
-    // second copy under it. They are exactly the ones with no identifier: an
-    // entry has one, a line the previous layout holds does not. What stays is
-    // everything written since, which is the half `show` would otherwise hide.
-    if body_carries_its_own_log(&loaded.entity) {
-        log.retain(|e| e.id.is_some());
-    }
-    // The work trace and the machinery part here (ADR-52bb0da2023a). What the
-    // budget below is spent on is the trace, because that is what a reader came
-    // for; the machinery is listed under it, out of what is left, and an entity
-    // edited eight times therefore does not answer "what did the last holder
-    // learn" with eight mechanical lines.
-    let (log, machinery) = crate::entries::split(log);
+    let (log, machinery) = work_trace(&store, index, &loaded.entity)?;
     // What the budget has left once the entity is paid for, which is the whole
     // point of charging the entity first: it is never cut, so it is never the
     // section competing for room.
@@ -11151,18 +11135,7 @@ fn show_in(
             None => plane.record(&claim::claim_ref(loaded.entity.id()))?,
             Some(_) => None,
         };
-        let state = match held {
-            Some(Record::Claim(c)) => Some(format!("claimed by {}", c.holder)),
-            Some(Record::Completed(c)) => Some(format!(
-                "finished at {}",
-                &c.commit[..7.min(c.commit.len())]
-            )),
-            // Reported and never coerced: the claim namespace carrying an
-            // attestation is a damaged plane, and answering `null` would
-            // present the task as free.
-            Some(Record::Proof(_)) => Some("a proof record on the claim ref".to_string()),
-            None => None,
-        };
+        let state = held.as_ref().map(coordination_words);
         let top = match element {
             true => Obj::new(),
             false => Obj::document(),
@@ -11272,6 +11245,48 @@ fn show_in(
 /// matters to `show` alone: this verb prints the entity byte for byte, so a
 /// body carrying its own section has already printed it, and the section below
 /// would repeat it.
+/// The entries about `entity` as `show` lists them, oldest first: the work
+/// trace, then the machinery. Shared with `find --fields`
+/// (TASK-bc7772260435), whose `log_total` and `log_last` are this trace's
+/// length and its newest entry, so the two verbs cannot count one log two
+/// ways.
+pub(crate) fn work_trace(
+    store: &Store,
+    index: &Index,
+    entity: &Entity,
+) -> Result<(Vec<crate::entries::Entry>, Vec<crate::entries::Entry>)> {
+    // The entries about this entity, of whatever kind it is: an ADR carries
+    // them too (ADR-25f977377fa0).
+    let mut log = crate::entries::about(store, index, entity)?;
+    // A body still carrying its own `## Log` section is printed by `show`,
+    // byte for byte, as part of the entity — so those lines get no second copy
+    // under it. They are exactly the ones with no identifier: an entry has
+    // one, a line the previous layout holds does not. What stays is everything
+    // written since, which is the half `show` would otherwise hide.
+    if body_carries_its_own_log(entity) {
+        log.retain(|e| e.id.is_some());
+    }
+    // The work trace and the machinery part here (ADR-52bb0da2023a). What the
+    // budget is spent on is the trace, because that is what a reader came for;
+    // the machinery is listed under it, out of what is left, and an entity
+    // edited eight times therefore does not answer "what did the last holder
+    // learn" with eight mechanical lines.
+    Ok(crate::entries::split(log))
+}
+
+/// What `show --json` says under `coordination` about the record a task's
+/// claim ref points at. Shared with `find --fields` (TASK-bc7772260435).
+pub(crate) fn coordination_words(record: &Record) -> String {
+    match record {
+        Record::Claim(c) => format!("claimed by {}", c.holder),
+        Record::Completed(c) => format!("finished at {}", &c.commit[..7.min(c.commit.len())]),
+        // Reported and never coerced: the claim namespace carrying an
+        // attestation is a damaged plane, and answering `null` would present
+        // the task as free.
+        Record::Proof(_) => "a proof record on the claim ref".to_string(),
+    }
+}
+
 fn body_carries_its_own_log(entity: &Entity) -> bool {
     ank_core::Fields::body(entity)
         .lines()
@@ -11281,22 +11296,22 @@ fn body_carries_its_own_log(entity: &Entity) -> bool {
 /// The log as data. A list, empty when there is none, so a parser reads one
 /// shape rather than two.
 fn log_json(entries: &[crate::entries::Entry]) -> String {
-    let items: Vec<String> = entries
-        .iter()
-        .map(|e| {
-            // The message **whole**, and the entry's own id beside it. A parser
-            // is not reading a page: what the listing elides for width, this
-            // carries in full, and the id is what makes one addressable.
-            Obj::new()
-                .opt_str("id", e.id.as_ref().map(|i| i.to_string()).as_deref())
-                .str("timestamp", &e.line.timestamp)
-                .str("who", &e.line.who)
-                .str("message", &e.line.message)
-                .opt_str("records", e.records.as_deref())
-                .finish()
-        })
-        .collect();
-    crate::json::array(items)
+    crate::json::array(entries.iter().map(entry_json))
+}
+
+/// One entry of `show --json`'s log. Shared with `find --fields`, whose
+/// `log_last` is one of these (TASK-bc7772260435).
+pub(crate) fn entry_json(e: &crate::entries::Entry) -> String {
+    // The message **whole**, and the entry's own id beside it. A parser is not
+    // reading a page: what the listing elides for width, this carries in full,
+    // and the id is what makes one addressable.
+    Obj::new()
+        .opt_str("id", e.id.as_ref().map(|i| i.to_string()).as_deref())
+        .str("timestamp", &e.line.timestamp)
+        .str("who", &e.line.who)
+        .str("message", &e.line.message)
+        .opt_str("records", e.records.as_deref())
+        .finish()
 }
 
 /// The machinery, printed under the work trace and never mixed into it.
