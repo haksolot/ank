@@ -5,7 +5,7 @@ slug: an-argument-that-is-not-valid-unicode-is-refused
 title: An argument that is not valid Unicode is refused with a documented exit code, and never a panic
 created: 2026-12-10T05:51:08Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/main.rs
   - crates/ank-cli/tests/main.rs
@@ -16,7 +16,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: diagnose
 schema: 4
-version: 1
+version: 2
 ---
 
 First half of #873, found by reading: crates/ank-cli/src/main.rs:58 collects std::env::args(), which panics on an argument that is not Unicode. Not reproduced on 2026-12-10: ank context $'\xff' through the mise shim on Linux exited 0 on 0.9.5, so either the shim rewrites the argument or the report is wrong. Measure on the binary itself first.
