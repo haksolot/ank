@@ -283,24 +283,6 @@ jobs:
           mise install --locked github:nextest-rs/nextest
           mise x -- cargo nextest --version
 
-      # TEMPORARY (TASK-35b2c8095410): the two verifier-tree tests, alone, 20
-      # times on windows-latest. Reverted before the task closes.
-      - name: verifier tree x20 (temporary)
-        if: env.RUN == 'true' && matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          fail=0
-          for i in $(seq 1 20); do
-            if mise x -- cargo nextest run -p ank-cli --test integration --profile ci --no-fail-fast \
-                -E 'test(=cli::a_failing_verifier_answers_as_it_would_sequentially_and_leaves_nothing_running) | test(=cli::a_stopped_verifier_takes_the_child_that_outlived_its_shell_with_it)'; then
-              echo "::notice::iteration $i passed"
-            else
-              echo "::error::iteration $i failed"; fail=$((fail+1))
-            fi
-          done
-          echo "failed $fail of 20"
-          test "$fail" = 0
-
       - run: cargo fmt --check
         if: env.RUN == 'true'
 
