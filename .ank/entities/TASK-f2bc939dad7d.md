@@ -5,7 +5,7 @@ slug: verbs-read-only-the-index-rows-of-the-hot-half-t
 title: "Verbs read only the index rows of the hot half: the archive's rows are left out of the files table read"
 created: 2026-12-20T17:45:28Z
 author: haksolot@vmi3223161
-status: open
+status: done
 scope:
   - crates/ank-cli/src/index.rs
   - crates/ank-cli/tests/**
@@ -15,8 +15,53 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
+proof:
+  - type: test
+    ref: local/e3b0c44298fc@06297f2
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: fmt-check@695ca51e4ab9
+    via: verifier
+  - type: test
+    ref: local/eee90e0ce5a2@06297f2
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: test-ank-core@835b758e7ce5
+    via: verifier
+  - type: test
+    ref: local/00619b3e983d@06297f2
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: test-ank-contract@0af4f641583a
+    via: verifier
+  - type: test
+    ref: local/e40707347516@1aa1e51
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: test-ank-daemon@5bd3959f3ef9
+    via: verifier
+    reused: local
+    by: claude-code/opus-5.5+task-c42e-update-routes
+  - type: test
+    ref: local/40f50d9ee4ca@06297f2
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: test-ank-mcp@9352d5d025bc
+    via: verifier
+  - type: test
+    ref: local/b9c17972997c@06297f2
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: test-ank-tui@d5ab50cd6075
+    via: verifier
+  - type: test
+    ref: local/5649b48475f6@06297f2
+    tree: scope/f2f030e7b984
+    criteria: 0985aaeebd3f
+    verifier: test-ank-cli@f3a5da7d2d74
+    via: verifier
 schema: 4
-version: 1
+version: 3
 ---
 
 Candidate 4 of LOG-b16d2ad378e7. After the schema-ahead task because both edit index.rs.

@@ -66,7 +66,14 @@ use std::path::{Path, PathBuf};
 /// read of every hot file at startup (TASK-af4c904627be). A 16 has no such
 /// column, and a row it holds for a file it could not parse says nothing about
 /// why, so nothing in it could be migrated.
-pub const SCHEMA_VERSION: u32 = 17;
+///
+/// Moved to 18 by `files` keyed on its path, `WITHOUT ROWID`, and the
+/// archive's generation counted in `meta` (TASK-f2bc939dad7d): a read not asked
+/// for the archive selects the hot rows by range and reads only their pages,
+/// where a rowid table interleaved them with the archive's as each `done`
+/// appended to both. A 17 keeps its rows in the other layout, and rebuilding
+/// is what a bump already costs.
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// The index of this build's schema, and the only one it opens
 /// (ADR-3db9735a7036).
@@ -279,7 +286,7 @@ CREATE TABLE files (
     size   INTEGER,
     inode  INTEGER,
     schema INTEGER
-);
+) WITHOUT ROWID;
 CREATE INDEX files_by_schema ON files (schema);
 CREATE TABLE entities (
     rid        INTEGER PRIMARY KEY,
@@ -453,13 +460,21 @@ fn wipe_in(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Every file row the index holds, keyed by repository-relative path.
+/// Every file row the index holds, keyed by repository-relative path: the hot
+/// rows only unless `archive`, selected in the query (TASK-f2bc939dad7d).
 ///
 /// Over a `&Connection` rather than `&self` for the same reason
 /// [`tables_present_in`] is: a `Transaction` dereferences to one, so the refresh
 /// can ask this question again under its own write lock with the same body.
-fn known_files_in(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Known>> {
-    let mut stmt = conn.prepare("SELECT path, hash, mtime, size, inode FROM files")?;
+fn known_files_in(conn: &Connection, archive: bool) -> rusqlite::Result<BTreeMap<String, Known>> {
+    let rows = if archive {
+        "1 = 1".to_string()
+    } else {
+        hot_paths()
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT path, hash, mtime, size, inode FROM files WHERE {rows}"
+    ))?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -483,11 +498,63 @@ fn known_files_in(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Known>
 
 fn install_schema_in(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(&archive_generation_triggers())?;
     conn.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
         params![SCHEMA_VERSION.to_string()],
     )?;
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('archive_generation', '0')",
+        [],
+    )?;
     Ok(())
+}
+
+/// The rows of `files` an index not asked for the archive reads, as a predicate
+/// on the primary key (TASK-f2bc939dad7d).
+///
+/// **Two ranges of the key, and never a test applied to every row.** `files` is
+/// keyed on its path `WITHOUT ROWID`, so the archive's rows are one contiguous
+/// stretch of the B-tree, `archive/entities/` up to the next character, `0`;
+/// each half of this `OR` is a seek and a walk of the pages either side of it,
+/// and the archive's pages are never read. A `NOT LIKE` would answer the same
+/// rows after reading all of them, which is the cost this exists to remove.
+/// The complement of [`is_archived`], whatever else a hot path starts with.
+fn hot_paths() -> String {
+    let (below, above) = archive_bounds();
+    format!("(path < '{below}' OR path >= '{above}')")
+}
+
+/// The archive's stretch of the path key: `[below, above)`.
+fn archive_bounds() -> (String, String) {
+    let dir = Store::ARCHIVE_DIR;
+    (format!("{dir}/"), format!("{dir}0"))
+}
+
+/// Triggers counting every change to the archive's rows of `files` in
+/// `meta.archive_generation` (TASK-f2bc939dad7d).
+///
+/// **What lets the verdict key leave the archive's rows unread.** The key was a
+/// digest of every row, so `status` read the archive's on every run to learn
+/// whether one had moved. The count moves with every insert, delete and change
+/// of hash or path in that stretch, whoever writes it -- an asking open, and
+/// also a hot copy's upsert, which deletes the archived path's row -- so the
+/// hot rows and this one value say everything the whole table said.
+fn archive_generation_triggers() -> String {
+    let (below, above) = archive_bounds();
+    let archived = |row: &str| format!("({row}.path >= '{below}' AND {row}.path < '{above}')");
+    let bump = "UPDATE meta SET value = CAST(value AS INTEGER) + 1 \
+                WHERE key = 'archive_generation';";
+    format!(
+        "CREATE TRIGGER files_archive_insert AFTER INSERT ON files WHEN {new} \
+         BEGIN {bump} END;\n\
+         CREATE TRIGGER files_archive_delete AFTER DELETE ON files WHEN {old} \
+         BEGIN {bump} END;\n\
+         CREATE TRIGGER files_archive_update AFTER UPDATE OF path, hash ON files \
+         WHEN {old} OR {new} BEGIN {bump} END;\n",
+        new = archived("NEW"),
+        old = archived("OLD"),
+    )
 }
 
 /// The archived digests of the newest index of an older schema under `ank`,
@@ -1226,20 +1293,17 @@ impl Index {
     pub fn schema_ahead(&self) -> Result<Option<crate::repo::SchemaAhead>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, schema FROM files WHERE schema > ?1")
+            .prepare(&format!(
+                "SELECT schema FROM files WHERE schema > ?1 AND {}",
+                hot_paths()
+            ))
             .map_err(|e| self.err(e))?;
         let rows = stmt
-            .query_map(params![ank_core::SCHEMA_VERSION], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
-            })
+            .query_map(params![ank_core::SCHEMA_VERSION], |r| r.get::<_, u32>(0))
             .map_err(|e| self.err(e))?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| self.err(e))?;
-        Ok(crate::repo::SchemaAhead::of(
-            rows.into_iter()
-                .filter(|(rel, _)| !is_archived(rel))
-                .map(|(_, schema)| schema),
-        ))
+        Ok(crate::repo::SchemaAhead::of(rows))
     }
 
     /// Hands the answer owed to the corpus this index is of, if one is owed,
@@ -1269,13 +1333,11 @@ impl Index {
         // pays for this walk; on the steady state of a corpus being read, every
         // file matches and not one of them is parsed, decoded or kept
         // (ADR-f3d1dea65d84 — a verb pays for the answer it gives).
-        let mut known = self.known_files()?;
         // An index not asked for the archive does not walk it, so it has
         // nothing to say about the rows it holds for it: they are neither
-        // compared nor removed, and an asking open finds them as they were.
-        if !self.archive {
-            known.retain(|rel, _| !is_archived(rel));
-        }
+        // read, compared nor removed, and an asking open finds them as they
+        // were.
+        let known = self.known_files()?;
         let carried = if self.archive {
             self.carried()?
         } else {
@@ -1428,7 +1490,7 @@ impl Index {
         // It is the shape [`Index::ensure_schema`] already uses, for the same
         // reason: a read before the lock decides whether to ask for it, and a
         // read under the lock decides what is left to do.
-        let now = known_files_in(&tx).map_err(|e| db_error(e, &self.ank))?;
+        let now = known_files_in(&tx, self.archive).map_err(|e| db_error(e, &self.ank))?;
         writes.retain(|w| !w.already_done(&now));
         if writes.is_empty() {
             // Dropped, so the transaction rolls back having written nothing.
@@ -1479,7 +1541,7 @@ impl Index {
     }
 
     fn known_files(&self) -> Result<BTreeMap<String, Known>> {
-        known_files_in(&self.conn).map_err(|e| self.err(e))
+        known_files_in(&self.conn, self.archive).map_err(|e| self.err(e))
     }
 
     /// The digests carried over from an older schema's index for archived
@@ -1743,8 +1805,8 @@ impl Index {
     // The mechanical verdict (ADR-f3d1dea65d84)
     // -----------------------------------------------------------------------
 
-    /// A digest of the file state this index tracks: every path it holds, with
-    /// the content hash it holds for it.
+    /// A digest of the file state this index tracks: every hot path it holds,
+    /// with the content hash it holds for it, and the archive's generation.
     ///
     /// **Half of the key a memoised verdict hangs on**, and the half the index
     /// is already the authority on. It is taken after a refresh, so it names the
@@ -1752,24 +1814,50 @@ impl Index {
     /// edited or removed moves a row here and therefore moves the digest. The
     /// paths are in it and not only the hashes, because two files swapping
     /// content is a corpus that changed and a multiset of hashes that did not.
+    ///
+    /// **The archive enters as the count of its changes, and its rows are never
+    /// read** (TASK-f2bc939dad7d): the triggers of
+    /// [`archive_generation_triggers`] move it with every row of the archive
+    /// that changes, so a key that read the whole table read thousands of rows
+    /// to learn what one value says. The two hot ranges are read one after the
+    /// other, each in key order, which is the order of the path.
     pub fn files_digest(&self) -> Result<String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path, hash FROM files ORDER BY path")
-            .map_err(|e| self.err(e))?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| self.err(e))?;
+        let (below, above) = archive_bounds();
         let mut h = Sha256::new();
-        for row in rows {
-            let (path, hash) = row.map_err(|e| self.err(e))?;
-            // A separator that cannot occur in either field, so no pair of rows
-            // can be concatenated into the same bytes as another pair.
-            h.update(path.as_bytes());
-            h.update([0u8]);
-            h.update(hash.as_bytes());
-            h.update([0u8]);
+        for range in ["path < ?1", "path >= ?1"] {
+            let mut stmt = self
+                .conn
+                .prepare(&format!(
+                    "SELECT path, hash FROM files WHERE {range} ORDER BY path"
+                ))
+                .map_err(|e| self.err(e))?;
+            let bound = if range.contains('<') { &below } else { &above };
+            let rows = stmt
+                .query_map(params![bound], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| self.err(e))?;
+            for row in rows {
+                let (path, hash) = row.map_err(|e| self.err(e))?;
+                // A separator that cannot occur in either field, so no pair of
+                // rows can be concatenated into the same bytes as another pair.
+                h.update(path.as_bytes());
+                h.update([0u8]);
+                h.update(hash.as_bytes());
+                h.update([0u8]);
+            }
         }
+        let generation: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'archive_generation'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| self.err(e))?;
+        h.update(b"archive generation ");
+        h.update(generation.unwrap_or_default().as_bytes());
         Ok(hex::encode(h.finalize()))
     }
 
@@ -1913,10 +2001,17 @@ impl Index {
     /// stat of its own. A file whose mtime the filesystem could not state is
     /// never named: the row holds no instant to compare.
     pub fn modified_since(&self, at_ns: i64) -> Result<Vec<Row>> {
+        // The archive's rows of `files` left out in the subquery, and not
+        // only by `visible` after it (TASK-f2bc939dad7d).
+        let rows = if self.archive {
+            "1 = 1".to_string()
+        } else {
+            hot_paths()
+        };
         self.query(
             &format!(
-                "{SELECT_ROW} WHERE {} AND path IN (SELECT path FROM files WHERE mtime >= ?1) \
-                 ORDER BY id",
+                "{SELECT_ROW} WHERE {} AND path IN \
+                 (SELECT path FROM files WHERE mtime >= ?1 AND {rows}) ORDER BY id",
                 self.visible()
             ),
             params![at_ns],
@@ -3948,5 +4043,152 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].archived);
         assert_eq!(rows[0].title, "Second, hot again");
+    }
+
+    /// **The verdict key still moves with the archive, which it no longer
+    /// reads** (TASK-f2bc939dad7d). `files_digest` leaves the archive's rows
+    /// unread and takes its generation instead, so every change to one of
+    /// those rows has to move it, whoever makes it: an asking open removing an
+    /// archived file's row, and an open not asked for the archive indexing a
+    /// hot copy, which deletes the archived path's row. Nothing changed, the
+    /// key is the same, asked with the archive or without.
+    #[test]
+    fn the_files_digest_moves_with_every_change_to_an_archived_row() {
+        let t = seeded();
+        let file = archive(&t, "TASK-000000000002");
+        let asked = Index::open_with_archive(&t.0).unwrap();
+        let first = asked.files_digest().unwrap();
+        drop(asked);
+        let plain = Index::open(&t.0).unwrap();
+        assert_eq!(
+            plain.files_digest().unwrap(),
+            first,
+            "nothing changed, and the key moved with the archive flag"
+        );
+        drop(plain);
+
+        // A hot copy indexed by an open not asked for the archive deletes the
+        // archived path's row.
+        t.write(&task("000000000002", "Second, hot again", TaskStatus::Open));
+        let plain = Index::open(&t.0).unwrap();
+        let hot_copy = plain.files_digest().unwrap();
+        assert_ne!(hot_copy, first, "the archived row went and the key stayed");
+        drop(plain);
+
+        // The hot copy gone and the archived file with it: the asking open
+        // removes nothing hot it has not already said, and writes the archived
+        // row back as new.
+        t.remove(&EntityId::parse("TASK-000000000002").unwrap());
+        let asked = Index::open_with_archive(&t.0).unwrap();
+        let back = asked.files_digest().unwrap();
+        assert!(file.exists());
+        drop(asked);
+        std::fs::remove_file(&file).unwrap();
+        let asked = Index::open_with_archive(&t.0).unwrap();
+        let removed = asked.files_digest().unwrap();
+        assert_ne!(
+            removed, back,
+            "an archived file's row was removed and the key stayed"
+        );
+        assert_eq!(
+            asked.files_digest().unwrap(),
+            removed,
+            "asked twice, two keys"
+        );
+    }
+
+    /// The pages SQLite read from the file into this connection's cache since
+    /// it opened: what a read of the index costs in bytes, counted by SQLite
+    /// and not timed.
+    fn pages_read(index: &Index) -> i64 {
+        let (mut current, mut highwater) = (0, 0);
+        // SAFETY: the handle is the live connection `index` owns, borrowed for
+        // the duration of the call, and both out-pointers are locals.
+        let rc = unsafe {
+            rusqlite::ffi::sqlite3_db_status(
+                index.conn.handle(),
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+                &mut current,
+                &mut highwater,
+                0,
+            )
+        };
+        assert_eq!(rc, rusqlite::ffi::SQLITE_OK, "sqlite3_db_status refused");
+        i64::from(current)
+    }
+
+    /// Drops every page this connection holds, so the next read is counted
+    /// from the file and not answered by what an earlier one cached.
+    fn forget_pages(index: &Index) {
+        // SAFETY: as in `pages_read`.
+        unsafe { rusqlite::ffi::sqlite3_db_release_memory(index.conn.handle()) };
+    }
+
+    /// What each read of `files` an index not asked for the archive makes
+    /// costs in pages, on twenty hot files and `archived` rows of the archive
+    /// (TASK-f2bc939dad7d).
+    fn pages_of_each_hot_read(archived: u32) -> Vec<(&'static str, i64)> {
+        let t = Temp::new();
+        for i in 0..20u32 {
+            t.write(&task(&format!("{i:012x}"), "Hot", TaskStatus::Open));
+        }
+        {
+            // The rows an asking open leaves behind, written directly: an
+            // open not asked for the archive neither compares nor removes them.
+            let index = Index::open(&t.0).unwrap();
+            index
+                .conn
+                .execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
+                     INSERT INTO files (path, hash, mtime, size, inode, schema) \
+                     SELECT printf('archive/entities/LOG-%012x.md', i), printf('%064x', i), \
+                            i, 900, i, 4 FROM n",
+                    params![archived],
+                )
+                .unwrap();
+        }
+        let index = Index::open(&t.0).unwrap();
+        let mut seen = vec![("open, known_files", pages_read(&index))];
+        let mut cost = |name: &'static str, read: &dyn Fn(&Index)| {
+            forget_pages(&index);
+            let before = pages_read(&index);
+            read(&index);
+            seen.push((name, pages_read(&index) - before));
+        };
+        cost("files_digest", &|i| {
+            i.files_digest().unwrap();
+        });
+        cost("modified_since", &|i| {
+            i.modified_since(0).unwrap();
+        });
+        cost("schema_ahead", &|i| {
+            i.schema_ahead().unwrap();
+        });
+        seen
+    }
+
+    /// **The archive costs a read that does not ask for it nothing**
+    /// (TASK-f2bc939dad7d). `known_files` read every row of `files`, the
+    /// archive's included, and dropped those after: 4,570 rows and about 570 KB
+    /// on every verb of this repository, whatever the verb answered. Each read
+    /// of `files` an index not asked for the archive makes now selects the hot
+    /// rows in the query, so the pages it reads do not grow with the archive.
+    ///
+    /// Counted at 2,000 and 8,000 archived rows, with two pages of slack: four
+    /// times the rows is one more interior level of the B-tree, a page on each
+    /// of the two seeks a hot read makes. Reading the archive's rows instead
+    /// costs about 180 pages more at the second count than at the first.
+    #[test]
+    fn the_hot_reads_of_files_read_the_same_pages_whatever_the_archive_holds() {
+        let small = pages_of_each_hot_read(2000);
+        let large = pages_of_each_hot_read(8000);
+        eprintln!("pages read, 2000 archived rows: {small:?}; 8000: {large:?}");
+        for ((name, at_small), (_, at_large)) in small.iter().zip(&large) {
+            assert!(
+                at_large - at_small <= 2,
+                "{name} read {at_large} pages beside 8000 archived rows and {at_small} beside \
+                 2000: the archive's rows are read and dropped after"
+            );
+        }
     }
 }
