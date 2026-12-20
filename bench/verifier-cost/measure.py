@@ -80,10 +80,10 @@ Options:
                             anything runs, committed there (repeatable)
     --label <name>          the name of the table written to <dir>/<name>.tsv
     --compare <tsv>         after the run, compare steps 3 and 8 with a table an
-                            earlier run wrote: the runs of the verifiers
-                            --set-inputs names (all, when none) that became
-                            skipped or reused, and the seconds ank had printed
-                            for them there
+                            earlier run wrote, once per --compare given: the
+                            runs of the verifiers --set-inputs names (all, when
+                            none) that became skipped or reused, and the
+                            seconds ank had printed for them there
     --keep                  keep the clone and its worktrees (several GB once
                             built); by default they are removed at the end
 
@@ -803,14 +803,25 @@ class Bench:
         say(f"table: {path}")
 
     def print_compare(self):
-        base = read_tsv(self.args.compare)
         only = {spec.partition("=")[0] for spec in self.args.set_inputs} or None
-        got = compare(base, self.rows, steps={"3", "8"}, only=only)
         which = ", ".join(sorted(only)) if only else "every verifier"
-        say(f"compared with {self.args.compare}, steps 3 and 8, {which}:")
-        for step, name, status, secs in got["became_not_run"]:
-            say(f"  step {step} {name}: ran there ({secs}s printed), {status} here")
-        say(f"  {len(got['became_not_run'])} run(s) no longer made, {got['seconds_removed']}s of printed verifier time")
+        mine = {(r.step, r.verifier): r for r in self.rows}
+        for path in self.args.compare:
+            base = read_tsv(path)
+            say(f"compared with {path}, steps 3 and 8, {which}:")
+            for r in base:
+                if r.step in ("3", "8") and (only is None or r.verifier in only):
+                    o = mine.get((r.step, r.verifier))
+                    secs = "-" if r.seconds is None else f"{r.seconds}s"
+                    say(
+                        f"  step {r.step} {r.verifier}: there {r.status} {r.reason} {secs}; "
+                        f"here {o.status + ' ' + o.reason if o else 'not run'}"
+                    )
+            got = compare(base, self.rows, steps={"3", "8"}, only=only)
+            say(
+                f"  {len(got['became_not_run'])} run(s) there no longer made here, "
+                f"{got['seconds_removed']}s of the verifier time ank printed there"
+            )
 
     def cleanup(self):
         if self.args.keep:
@@ -849,7 +860,7 @@ def main(argv=None):
     p.add_argument("--edit")
     p.add_argument("--set-inputs", action="append", default=[], metavar="NAME=GLOB,GLOB")
     p.add_argument("--label", default="run")
-    p.add_argument("--compare")
+    p.add_argument("--compare", action="append", default=[])
     p.add_argument("--keep", action="store_true")
     args = p.parse_args(argv)
     args.repo = args.repo or this_repository()
