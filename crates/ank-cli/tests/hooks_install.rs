@@ -499,3 +499,50 @@ fn the_installed_command_runs_through_the_shell_the_harness_uses() {
         );
     }
 }
+
+/// The binary as ank 0.9.4 named it on Windows, read back from the settings
+/// file of #854: the verbatim `\\?\` path `fs::canonicalize` returns, which
+/// Git Bash cannot run. Written into JSON, so every backslash is doubled.
+pub(crate) const VERBATIM: &str = r"\\?\C:\Users\me\AppData\Roaming\npm\node_modules\@haksolot\ank\node_modules\@haksolot\ank-win32-x64\bin\ank.exe";
+
+/// `text` with every entry install wrote naming `binary` instead of the
+/// installing one, as an earlier version of ank would have left it.
+pub(crate) fn naming(text: &str, binary: &str) -> String {
+    let quoted = |path: &str| format!("\\\"{}\\\"", path.replace('\\', "\\\\"));
+    let ours = quoted(&installed_binary());
+    assert_eq!(text.matches(&ours).count(), 2, "{text}");
+    text.replace(&ours, &quoted(binary))
+}
+
+/// A settings file an earlier version wrote with the verbatim path (#854): a
+/// second install replaces both entries with the form install writes today,
+/// leaving the file byte for byte as a fresh install over the same foreign
+/// entries leaves it, and no `\\?\` survives (TASK-abb48ad1c4c7).
+#[test]
+fn an_entry_naming_a_verbatim_path_is_replaced_by_the_form_install_writes() {
+    let fx = Fixture::new();
+    fs::write(fx.settings(), FOREIGN).unwrap();
+    ok(&fx.ank(&["hooks", "install", "claude"]), "install");
+    let fresh = fx.read();
+    let verbatim = naming(&fresh, VERBATIM);
+    assert!(verbatim.contains(r"\\\\?\\C:"), "{verbatim}");
+
+    fs::write(fx.settings(), &verbatim).unwrap();
+    ok(
+        &fx.ank(&["hooks", "install", "claude"]),
+        "install over 0.9.4",
+    );
+    let after = fx.read();
+    assert_eq!(after, fresh, "the second install left another form");
+    assert!(!after.contains('?'), "{after}");
+    let doc = parse(&after);
+    for (event, run) in [
+        ("SessionStart", "session-start"),
+        ("PreToolUse", "pre-tool-use"),
+    ] {
+        assert!(
+            commands(&doc, event).contains(&ours(run)),
+            "{event}: {after}"
+        );
+    }
+}

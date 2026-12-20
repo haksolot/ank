@@ -271,6 +271,14 @@ fn status(inv: &Invocation, cwd: &Path, out: &mut dyn Write) -> Result<ExitCode>
                 "not this binary"
             };
             let _ = writeln!(out, "  calls {binary}, {which}");
+            if let Some(why) = unrunnable(binary) {
+                let _ = writeln!(
+                    out,
+                    "  the harness shell cannot run this path: {why}; \
+                     `ank hooks install {}` rewrites it",
+                    a.agent
+                );
+            }
         }
     }
     let _ = writeln!(
@@ -1175,6 +1183,18 @@ fn for_shell(path: &str) -> String {
         None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
     };
     path.replace('\\', "/")
+}
+
+/// Why the shell a harness runs a hook with cannot run `binary`, as an entry
+/// names it, or `None` where nothing in the text says so. The verbatim prefix
+/// is what versions before 0.9.5 wrote on Windows (#854): inside double quotes
+/// Git Bash collapses its `\\`, and no POSIX shell resolves the rest. Decided
+/// on the text alone, so the answer is the same on every platform: a settings
+/// file is read where it was written, but the test of this reads it anywhere.
+fn unrunnable(binary: &str) -> Option<&'static str> {
+    binary
+        .starts_with(r"\\?\")
+        .then_some(r"it carries the verbatim \\?\ prefix, which Git Bash does not resolve")
 }
 
 fn read(path: &Path) -> Result<Option<String>> {
