@@ -388,6 +388,45 @@ jobs:
           echo "$count archives carry verified build provenance"
           test "$count" -eq 5
 
+  # The Homebrew formula and the Scoop manifest this repository carries
+  # (ADR-87138375d899), derived from the archives and the .sha256 files the
+  # build just made, by the script the suite holds to its bytes. On a dispatch
+  # too, so the rehearsal runs the derivation a tag will run; only `publish`
+  # pushes what it wrote, and only for a tag. Read-only like `build`: the
+  # script is code from the tree, and `contents: write` stays on `publish`.
+  manifests:
+    name: manifests
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: derive the formula and the manifest
+        shell: bash
+        run: |
+          set -e
+          # The version the package step named the archives with, read the
+          # same way, so a dispatch derives from the archives it built.
+          case "$GITHUB_REF_NAME" in
+            v*) version="${GITHUB_REF_NAME#v}" ;;
+            *)  version="0.0.0-dispatch+$(git rev-parse --short HEAD 2>/dev/null || echo dev)" ;;
+          esac
+          bash .github/scripts/manifests.sh "$version" dist
+          git diff --stat -- Formula bucket
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manifests
+          path: |
+            Formula/ank.rb
+            bucket/ank.json
+          if-no-files-found: error
+
   # The npm channel exists for the workstation whose firewall blocks downloading
   # a bare executable but lets the registry through, so the binaries travel
   # inside the platform packages and nothing is fetched at install time
@@ -756,7 +795,9 @@ jobs:
     # hostage to a JavaScript shim.
     # And after `attest`: a release whose archives carry no provenance would be
     # one the installers' --require-provenance refuses whole.
-    needs: [build, attest]
+    # And after `manifests`, whose derivation this job pushes once the
+    # archives it names are on the release page.
+    needs: [build, attest, manifests]
     # And only for a tag. A dispatch run builds and stops there.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -772,6 +813,8 @@ jobs:
       # whether this release is a prerelease. Reading it is what stops a second
       # copy of the rule existing here -- two channels reading one tag
       # differently is how a reader ends up trusting whichever they opened.
+      # And for the commit that bumps the formula and the manifest, pushed
+      # from this checkout at the end of the job.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -811,3 +854,54 @@ jobs:
             --generate-notes \
             $prerelease \
             dist/*.tar.gz dist/*.zip dist/*.sha256
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: manifests
+          path: manifests
+
+      # The formula and the manifest reach the default branch by a pull request
+      # a human opens and merges (ADR-87138375d899): this step pushes the bump
+      # to a branch named for the version and stops there. It opens no pull
+      # request, because one opened under the default token would start no CI,
+      # and main takes no direct push. After the release, because the urls in
+      # the pair name its archives, and under the same `github.token` the
+      # checkout above persisted.
+      - name: push the formula and the manifest to a branch
+        run: |
+          set -e
+          version="${GITHUB_REF_NAME#v}"
+          if [ "$(bash .github/scripts/npm-dist-tag.sh "$version")" = "next" ]; then
+            echo "$GITHUB_REF_NAME is a prerelease: brew and scoop install releases, so nothing is bumped."
+            exit 0
+          fi
+          branch="manifests/v${version}"
+          cp manifests/Formula/ank.rb Formula/ank.rb
+          cp manifests/bucket/ank.json bucket/ank.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/ank.rb bucket/ank.json
+          if git diff --cached --quiet; then
+            echo "Formula/ank.rb and bucket/ank.json already name $GITHUB_REF_NAME: nothing to bump."
+            exit 0
+          fi
+          git commit -q -m "brew, scoop: ank ${version}"
+          # A rerun finds the branch its first attempt pushed: the same files
+          # are that attempt's success, and different ones are for a human.
+          if git ls-remote --exit-code origin "refs/heads/${branch}" >/dev/null; then
+            git fetch -q origin "refs/heads/${branch}"
+            if git diff --quiet FETCH_HEAD HEAD -- Formula/ank.rb bucket/ank.json; then
+              echo "${branch} already carries this bump."
+              exit 0
+            fi
+            echo "::error::${branch} exists and carries another formula or manifest: delete it, then rerun this job"
+            exit 1
+          fi
+          git push origin "HEAD:refs/heads/manifests/v${version}"
+          compare="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1"
+          echo "pushed ${branch}: open and merge its pull request, ${compare}"
+          {
+            echo "### The formula and the manifest for ${GITHUB_REF_NAME}"
+            echo
+            echo "Pushed to \`${branch}\`. Open and merge its pull request: ${compare}"
+          } >>"$GITHUB_STEP_SUMMARY"
