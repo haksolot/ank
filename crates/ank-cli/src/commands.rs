@@ -3368,6 +3368,12 @@ struct Fused {
     score: u64,
     /// Each formulation that found it, 1-based, with the rank it had there.
     found_by: Vec<(usize, usize)>,
+    /// The superseded documents the query found and this row, the accepted
+    /// head of their succession, answers for (ADR-62243a3a8ab5), ordered by
+    /// identifier.
+    retired: Vec<crate::index::Recalled>,
+    /// Whether the query found this row itself, and not only a predecessor.
+    found_itself: bool,
 }
 
 impl Fused {
@@ -3378,11 +3384,20 @@ impl Fused {
         }
     }
 
+    /// The text the query matched: the row's own, or, when it found only a
+    /// predecessor, the first retired document's.
+    fn source(&self) -> &crate::index::Recalled {
+        match self.retired.first() {
+            Some(r) if !self.found_itself => r,
+            _ => &self.hit,
+        }
+    }
+
     /// Each term the formulations that found it searched for, with the columns
     /// it occurs in, in the order the formulations name them.
     fn matched(&self, formulations: &[Formulation]) -> Vec<(String, Vec<&'static str>)> {
         let tokens: Vec<HashSet<String>> = self
-            .hit
+            .source()
             .columns
             .iter()
             .map(|c| {
@@ -3420,7 +3435,7 @@ impl Fused {
         } else {
             1
         };
-        let text = &self.hit.columns[column];
+        let text = &self.source().columns[column];
         let terms: Vec<&str> = matched
             .iter()
             .filter(|(_, c)| c.contains(&crate::index::RECALL_COLUMNS[column]))
@@ -3496,6 +3511,8 @@ fn fuse(lists: Vec<(usize, Option<String>, Vec<crate::index::Recalled>)>) -> Vec
                 peer: peer.clone(),
                 score: 0,
                 found_by: Vec::new(),
+                retired: Vec::new(),
+                found_itself: true,
             });
             row.score += gain;
             row.found_by.push((n, rank));
@@ -3511,6 +3528,173 @@ fn fuse(lists: Vec<(usize, Option<String>, Vec<crate::index::Recalled>)>) -> Vec
             .then_with(|| a.address().cmp(&b.address()))
     });
     out
+}
+
+/// The index a row of `recall` was read from: this corpus's, or a declared
+/// peer's, held in memory for the length of the verb.
+struct Indexes<'a> {
+    own: &'a Index,
+    peers: &'a [(String, Index)],
+}
+
+impl Indexes<'_> {
+    fn of(&self, peer: Option<&str>) -> Option<&Index> {
+        match peer {
+            None => Some(self.own),
+            Some(p) => self.peers.iter().find(|(n, _)| n == p).map(|(_, i)| i),
+        }
+    }
+}
+
+/// The accepted head of the succession `row` belongs to, when `row` is
+/// superseded and one exists: successors followed through the `supersedes`
+/// links somebody wrote, until a document nothing supersedes. `None` when the
+/// row is not superseded, or when the chain ends on a document that is not
+/// accepted -- a proposed successor, or a superseded one nothing replaces --
+/// in which case the row is served as found.
+fn head_of(index: &Index, row: &Row) -> Result<Option<crate::index::Recalled>> {
+    if row.status != "superseded" {
+        return Ok(None);
+    }
+    let mut seen: HashSet<String> = HashSet::from([row.id.to_string()]);
+    let mut at = row.clone();
+    while let Some(next) = index.successor(&at.id)? {
+        if !seen.insert(next.id.to_string()) {
+            // A cycle somebody wrote, which check reports: no head.
+            return Ok(None);
+        }
+        at = next;
+    }
+    if at.id == row.id || at.status != "accepted" {
+        return Ok(None);
+    }
+    index.recalled(&at.id)
+}
+
+/// **A superseded document is never served alone** (ADR-62243a3a8ab5): each
+/// row the query found that a succession retired is replaced by the accepted
+/// head of that succession, once, at the place of the first of them, and the
+/// row names every retired document that led to it. The head found by the
+/// query itself keeps what it matched; one found only through a predecessor
+/// shows what the predecessor matched.
+fn succeed(fused: Vec<Fused>, indexes: &Indexes) -> Result<Vec<Fused>> {
+    let mut out: Vec<Fused> = Vec::new();
+    for f in fused {
+        let head = match indexes.of(f.peer.as_deref()) {
+            Some(index) => head_of(index, &f.hit.row)?,
+            None => None,
+        };
+        let (row, retired) = match head {
+            Some(head) => (
+                Fused {
+                    hit: head,
+                    peer: f.peer.clone(),
+                    score: f.score,
+                    found_by: f.found_by.clone(),
+                    retired: Vec::new(),
+                    found_itself: false,
+                },
+                Some(f.hit),
+            ),
+            None => (f, None),
+        };
+        let address = row.address();
+        match out.iter_mut().find(|o| o.address() == address) {
+            Some(o) => {
+                o.found_itself |= row.found_itself;
+                for n in row.found_by {
+                    if !o.found_by.contains(&n) {
+                        o.found_by.push(n);
+                    }
+                }
+                o.found_by.sort();
+                if let Some(r) = retired {
+                    o.retired.push(r);
+                }
+            }
+            None => {
+                let mut row = row;
+                if let Some(r) = retired {
+                    row.retired.push(r);
+                }
+                out.push(row);
+            }
+        }
+    }
+    for o in &mut out {
+        o.retired.sort_by_key(|r| r.row.id.to_string());
+    }
+    Ok(out)
+}
+
+/// The number of cards whose written links `recall` lists under RELATED.
+const RELATED_FROM: usize = 5;
+
+/// An entity one written link away from a card, listed apart and never ranked.
+struct Related {
+    row: Row,
+    peer: Option<String>,
+    /// The card it hangs from, by address, the kind of link, and whether the
+    /// card wrote it.
+    links: Vec<(String, String, bool)>,
+}
+
+impl Related {
+    fn address(&self) -> String {
+        match &self.peer {
+            Some(p) => format!("{}@{p}", self.row.id),
+            None => self.row.id.to_string(),
+        }
+    }
+
+    /// How many cards name it, either way round.
+    fn cards(&self) -> usize {
+        self.links
+            .iter()
+            .map(|(c, _, _)| c)
+            .collect::<HashSet<_>>()
+            .len()
+    }
+}
+
+/// The entities one written link away from the first [`RELATED_FROM`] cards
+/// that are none of `excluded`: ordered by how many cards name them, most
+/// first, then by address. An edge never ranks anything: this list is beside
+/// the ranking and never merged into it (ADR-62243a3a8ab5).
+fn related_of(
+    cards: &[Fused],
+    excluded: &HashSet<String>,
+    indexes: &Indexes,
+) -> Result<Vec<Related>> {
+    let mut by: std::collections::BTreeMap<String, Related> = Default::default();
+    for card in cards.iter().take(RELATED_FROM) {
+        let Some(index) = indexes.of(card.peer.as_deref()) else {
+            continue;
+        };
+        for link in index.links(&card.hit.row.id)? {
+            let related = Related {
+                row: link.row,
+                peer: card.peer.clone(),
+                links: Vec::new(),
+            };
+            let address = related.address();
+            if excluded.contains(&address) {
+                continue;
+            }
+            by.entry(address).or_insert(related).links.push((
+                card.address(),
+                link.edge,
+                link.outgoing,
+            ));
+        }
+    }
+    let mut out: Vec<Related> = by.into_values().collect();
+    out.sort_by(|a, b| {
+        b.cards()
+            .cmp(&a.cards())
+            .then_with(|| a.address().cmp(&b.address()))
+    });
+    Ok(out)
 }
 
 /// `ank recall <query>...`: ranks what the corpus holds for a question put in
@@ -3639,19 +3823,26 @@ pub fn recall(
     // **Each declared peer's rows**, read at its default branch through an
     // index held in memory, and addressed `<id>@<peer>` (ADR-67f7abf3657e).
     // `--scope` is a path of this checkout and narrows this corpus only.
+    let mut peer_indexes: Vec<(String, Index)> = Vec::new();
     if inv.has("--peers") {
         let (peers, mut warnings) = crate::repo::peers_of(repo, cfg);
         for peer in peers {
-            let read = (|| -> Result<Vec<_>> {
+            let read = (|| -> Result<(Index, Vec<_>)> {
                 let index = Index::in_memory(&peer.repo.ank)?;
-                formulations
+                let found = formulations
                     .iter()
                     .enumerate()
                     .map(|(i, f)| Ok((i + 1, Some(peer.name.clone()), index.recall(&f.terms)?)))
-                    .collect()
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((index, found))
             })();
             match read {
-                Ok(found) => lists.extend(found),
+                Ok((index, found)) => {
+                    lists.extend(found);
+                    // Kept, so a peer's succession and links are read from the
+                    // same index its rows came from, at no further git cost.
+                    peer_indexes.push((peer.name.clone(), index));
+                }
                 Err(_) => warnings.push(format!(
                     "peer '{}' could not be read, answered without it (ank --repo {} check)",
                     peer.name,
@@ -3666,9 +3857,28 @@ pub fn recall(
         }
     }
 
-    let fused = fuse(lists);
+    let indexes = Indexes {
+        own: &index,
+        peers: &peer_indexes,
+    };
+    let fused = succeed(fuse(lists), &indexes)?;
     let total = fused.len();
     let shown = total.min(limit);
+
+    // **Neighbours, listed apart**: what the first cards link to or are linked
+    // from, none of them a card, a retired document a card already names, or
+    // what context serves the caller.
+    let mut excluded: HashSet<String> = fused[..shown].iter().map(Fused::address).collect();
+    for f in &fused[..shown] {
+        for r in &f.retired {
+            excluded.insert(match &f.peer {
+                Some(p) => format!("{}@{p}", r.row.id),
+                None => r.row.id.to_string(),
+            });
+        }
+    }
+    excluded.extend(apart.iter().map(|r| r.id.to_string()));
+    let related = related_of(&fused[..shown], &excluded, &indexes)?;
 
     if inv.json() {
         let rows: Vec<String> = fused[..shown]
@@ -3699,6 +3909,13 @@ pub fn recall(
                             .map(|(t, c)| Obj::new().str("term", t).strings("columns", c).finish()),
                     )
                     .str("excerpt", &excerpt)
+                    .strings(
+                        "retired",
+                        f.retired
+                            .iter()
+                            .map(|r| r.row.id.to_string())
+                            .collect::<Vec<_>>(),
+                    )
                     .finish()
             })
             .collect();
@@ -3730,6 +3947,30 @@ pub fn recall(
                         .finish()
                 }),
             )
+            .array(
+                "related",
+                related.iter().map(|r| {
+                    Obj::new()
+                        .str("id", &r.row.id.to_string())
+                        .opt_str("peer", r.peer.as_deref())
+                        .str("kind", r.row.kind.as_str())
+                        .str("status", &r.row.status)
+                        .str("title", &r.row.title)
+                        .bool("binding", false)
+                        .num("cards", r.cards())
+                        .array(
+                            "links",
+                            r.links.iter().map(|(card, edge, outgoing)| {
+                                Obj::new()
+                                    .str("card", card)
+                                    .str("edge", edge)
+                                    .str("direction", if *outgoing { "out" } else { "in" })
+                                    .finish()
+                            }),
+                        )
+                        .finish()
+                }),
+            )
             .finish();
         let _ = writeln!(out, "{doc}");
         return Ok(ExitCode::Ok);
@@ -3758,8 +3999,20 @@ pub fn recall(
     let mut printed = 0usize;
     for f in &fused[..shown] {
         let matched = f.matched(&formulations);
+        let replaces = if f.retired.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "  replaces {}, which is what the query found\n",
+                f.retired
+                    .iter()
+                    .map(|r| format!("{} {}", r.row.id, r.row.status))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         let card = format!(
-            "\n{}  {}  {}  {}\n  matched  {}\n  found by {}\n  > {}\n",
+            "\n{}  {}  {}  {}\n{replaces}  matched  {}\n  found by {}\n  > {}\n",
             f.address(),
             f.hit.row.kind.as_str(),
             f.hit.row.status,
@@ -3790,6 +4043,41 @@ pub fn recall(
             "\n+{} more of {total}, --json lists up to --limit whole, or narrow with --scope <path>\n",
             total - printed
         ));
+    }
+    if !related.is_empty() {
+        page.push_str(&format!(
+            "\nRELATED, one written link from the first {RELATED_FROM} cards, listed apart and not ranked:\n"
+        ));
+        let mut listed = 0usize;
+        for r in &related {
+            let entry = format!(
+                "  {}  {}  {}  {}\n    {}\n",
+                r.address(),
+                r.row.kind.as_str(),
+                r.row.status,
+                r.row.title,
+                r.links
+                    .iter()
+                    .map(|(card, edge, outgoing)| if *outgoing {
+                        format!("named by {card} ({edge})")
+                    } else {
+                        format!("names {card} ({edge})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if listed > 0 && page.chars().count() + entry.chars().count() > cfg.context_budget {
+                break;
+            }
+            page.push_str(&entry);
+            listed += 1;
+        }
+        if related.len() > listed {
+            page.push_str(&format!(
+                "  +{} more related, --json lists them whole\n",
+                related.len() - listed
+            ));
+        }
     }
     if !apart.is_empty() {
         page.push_str(
