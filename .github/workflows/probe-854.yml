@@ -21,13 +21,13 @@ jobs:
         run: cargo build --release -p ank-cli
       - name: measure
         run: |
-          set -u
+          set +e -u
           show() { echo "--- $1"; cat "$CLAUDE_CONFIG_DIR/settings.json"; echo; }
           runit() {
             for ev in SessionStart PreToolUse; do
               cmd=$(node -e 'const s=require(process.argv[1]);console.log(s.hooks[process.argv[2]][0].hooks[0].command)' "$CLAUDE_CONFIG_DIR/settings.json" "$ev")
               echo "$ev command: $cmd"
-              (cd "$RUNNER_TEMP" && echo '{}' | bash -c "$cmd" >/dev/null 2>"$RUNNER_TEMP/err"; echo "$ev bash -c exit $?"; cat "$RUNNER_TEMP/err")
+              (cd "$RUNNER_TEMP" && echo '{}' | bash -c "$cmd" >/dev/null 2>"$RUNNER_TEMP/err"; rc=$?; echo "$ev bash -c exit $rc"; cat "$RUNNER_TEMP/err")
             done
           }
           for v in 0.9.4 0.9.5; do
