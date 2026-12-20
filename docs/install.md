@@ -21,9 +21,9 @@ Everything below is for the cases those two do not fit.
 
 ## The binary
 
-Three routes install ank, and only three: each is a command served from this
-repository and derived from a published release, and none of them owes anything
-to a registry with a gatekeeper of its own.
+These routes install ank: each is served from this repository and derived from
+a published release, and none of them owes anything to a registry with a
+gatekeeper of its own.
 
 **npm**, on any machine that has node, and the one to reach for behind a
 firewall that blocks downloading a bare executable but lets a registry through:
@@ -56,6 +56,27 @@ It verifies the `.sha256` the same way, runs under Windows PowerShell 5.1 as
 well as PowerShell 7, and moves a running `ank.exe` aside before writing the new
 one, so an upgrade works from a shell that already has ank on its `PATH`.
 
+**Homebrew**, on macOS and Linux. This repository is its own tap:
+
+    brew tap haksolot/ank https://github.com/haksolot/ank
+    brew install haksolot/ank/ank
+
+The formula, `Formula/ank.rb`, points at the release's own archives for Apple
+Silicon and Intel Macs and for Linux on x64 and arm64, each with the sha256 the
+release published beside it.
+
+**Scoop**, on Windows. This repository is its own bucket:
+
+    scoop bucket add ank https://github.com/haksolot/ank
+    scoop install ank
+
+The manifest, `bucket/ank.json`, points at the Windows x64 archive with its
+published sha256.
+
+Both files are rewritten for every release by the pipeline that publishes it,
+and reach `main` by a pull request a maintainer merges once the release is up.
+Until that merge, `brew` and `scoop` install the release before it.
+
 **Where an archive came from.** The `.sha256` beside an archive catches a
 truncated or corrupted download, and whoever could replace the archive on the
 release page could replace its hash too. So every archive of a release after
@@ -75,7 +96,7 @@ made for, pass `--require-provenance` to `install.sh` or `-RequireProvenance` to
 `install.ps1`, or set `ANK_REQUIRE_PROVENANCE` for either: it exits 5 without a
 signed-in `gh`, and 4 for a release from before the attestations.
 
-Two fallbacks remain when none of the three fits, and this project supports
+Two fallbacks remain when none of these fits, and this project supports
 neither as a route. The [releases
 page](https://github.com/haksolot/ank/releases/latest) carries the archives the
 installers fetch, one per target with a `.sha256` beside it; unpacking one by
@@ -86,9 +107,9 @@ hand is what those installers do for you. And the tree builds:
 `--git` because nothing publishes to crates.io. That puts `ank` in
 `~/.cargo/bin`, and needs Rust 1.95 or newer and a C compiler.
 
-No package manager ships ank. Homebrew, Scoop, apt, winget and the AUR each
-carried a channel here or an attempt at one, and each was withdrawn; adding one
-back means replacing the decision that withdrew them.
+No other package manager ships ank. apt, winget and the AUR each carried a
+channel here or an attempt at one, and each was withdrawn; adding one back means
+replacing the decision that withdrew them.
 
 Whichever you took, check it answers:
 
