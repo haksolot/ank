@@ -261,6 +261,27 @@ pub fn run(
     };
     let declared = declare::resolve(&text, &path, &identity_of)?;
 
+    // **Nothing that resolves is still a refusal to start.** A watcher that
+    // started with every entry skipped would be warming nothing while reporting
+    // that it watches something; with one entry left it watches that one, and
+    // the dead ones are named (ADR-b98049498b56).
+    if declared.watch.is_empty() {
+        for skipped in &declared.skipped {
+            let _ = writeln!(err, "{skipped}");
+        }
+        return Err(Fail::new(
+            ExitCode::Environment,
+            format!(
+                "nothing {} declares resolves, so there is nothing to watch",
+                path.display()
+            ),
+        )
+        .with_hint(
+            "every entry is named above and stays in the file: restore the checkout, \
+             or ank init in one to declare it",
+        ));
+    }
+
     if opts.list {
         report(&declared, address.claims_remote, out);
         return Ok(ExitCode::Ok);
@@ -281,6 +302,9 @@ fn report(
     out: &mut dyn Write,
 ) {
     let watched = &declared.watch;
+    for skipped in &declared.skipped {
+        let _ = writeln!(out, "{skipped}");
+    }
     let mut roots = 0;
     // Each remote a mirror is read from, once, in the order first met.
     let mut remotes: Vec<&'static str> = Vec::new();
@@ -399,6 +423,9 @@ fn watch(
     // Flattened once, so the state and the checkout it belongs to are one
     // value. The loop below indexes nothing.
     let mut posts: Vec<Post> = Vec::new();
+    for skipped in &declared.skipped {
+        let _ = writeln!(err, "{skipped}");
+    }
     for corpus in &declared.watch {
         let _ = writeln!(
             err,
@@ -489,10 +516,12 @@ fn watch(
 /// lines, the poll already stats a directory per checkout, and bytes are the one
 /// answer no filesystem's clock granularity can get wrong.
 ///
-/// **A declaration that stops resolving changes nothing.** It is a line on
-/// stderr, said once, and the last one that resolved stays in force -- the
+/// **A declaration that stops parsing changes nothing.** It is a line on
+/// stderr, said once, and the last one that was read stays in force -- the
 /// rule a failed fetch already follows, because nothing depends on this process
-/// and a typo in the middle of an edit is not a reason to go cold. A checkout
+/// and a typo in the middle of an edit is not a reason to go cold. An entry that
+/// no longer resolves is not such a declaration: it is skipped and named, and
+/// the rest of the file is watched as it now reads (ADR-b98049498b56). A checkout
 /// kept from one declaration to the next keeps its state, so it is not warmed
 /// again or reported as changed for having been declared twice.
 fn reload(
@@ -519,6 +548,11 @@ fn reload(
             return;
         }
     };
+    // Named at each re-read and not only at start (ADR-b98049498b56): the
+    // reader editing the file is the reader reading this log.
+    for skipped in &next.skipped {
+        let _ = writeln!(err, "{skipped}");
+    }
     let mut before = std::mem::take(posts);
     for corpus in &next.watch {
         for root in &corpus.roots {
@@ -659,6 +693,7 @@ mod tests {
                 identity: "a".repeat(40),
                 roots: vec![PathBuf::from("/one"), PathBuf::from("/two")],
             }],
+            skipped: Vec::new(),
         };
         let mut out = Vec::new();
         report(&declared, |_| None, &mut out);
