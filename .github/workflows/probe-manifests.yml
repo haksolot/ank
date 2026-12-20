@@ -98,8 +98,12 @@ jobs:
           scoop bucket add ank "https://github.com/$env:GITHUB_REPOSITORY"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $bucket = "$env:USERPROFILE\scoop\buckets\ank"
-          git -C $bucket fetch -q origin $env:GITHUB_HEAD_REF
-          git -C $bucket checkout -q --detach FETCH_HEAD
+          # A branch tracking this pull request's branch, and not a detached
+          # head: scoop install pulls every bucket first, and a pull refuses
+          # a detached head.
+          $ref = $env:GITHUB_HEAD_REF
+          git -C $bucket fetch -q origin "+refs/heads/${ref}:refs/remotes/origin/${ref}"
+          git -C $bucket checkout -q -B $ref --track "origin/$ref"
           git -C $bucket log -1 --format='bucket at %H'
           scoop install ank
           if ($LASTEXITCODE -ne 0) { exit 1 }
