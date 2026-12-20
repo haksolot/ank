@@ -20,6 +20,7 @@ mod amend_amends;
 mod amends_context;
 mod amends_cost;
 mod amends_json;
+mod answer_rows;
 mod archive_checkout;
 mod archive_digest;
 mod attest_ids;

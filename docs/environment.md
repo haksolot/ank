@@ -49,6 +49,7 @@ The test suite sets these to observe the binary. They are not an interface, and 
 | `ANK_INDEX_BUSY_MS` | every verb that opens the index | how long, in milliseconds, a connection waits on an index another process holds locked; unset, five seconds |
 | `ANK_INDEX_STEPS` | every verb that writes the index | a file the SQLite steps a refresh executed are written to |
 | `ANK_INDEX_REFRESHED` | every verb that opens the index | a file every refresh appends what it hashed and reindexed to |
+| `ANK_INDEX_ROWS` | every verb that reads the index | a file the number of entity rows a verb's queries returned is written to |
 | `ANK_TRACE_READS` | every verb that reads the corpus | an absolute path every entity parse and every index opening appends a line to |
 <!-- END environment -->
 

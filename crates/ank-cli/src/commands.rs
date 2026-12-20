@@ -1496,7 +1496,6 @@ pub fn find(
     // unique among four results and ambiguous in the repository is a prefix
     // that stops working when the query changes. Which corpus exactly is
     // `shorts_of`'s answer, and it is not this verb's business to know.
-    let all = index.all()?;
     let shorts = context::shorts_of(repo)?;
 
     // One read of the coordination plane for the whole verb: `--free` filters
@@ -1519,14 +1518,25 @@ pub fn find(
     // The ground every live claim covers, taken while the whole corpus is still
     // in hand: a claimed task need not match the query, so this cannot be
     // derived from the hits.
-    let claimed_scopes = live_claim_scopes(&coord, &all);
-
-    // The search is the index's, and it arrives ranked. With no query there is
-    // nothing to rank, so the corpus comes back in identifier order.
-    let ranked = if query.is_empty() {
-        all
+    //
+    // **With a query, the claimed rows alone** (TASK-46cab6290288): the search
+    // selects the hits, and the scopes are those of the tasks a live claim
+    // names, so neither needs the rows of the rest of the corpus. With none the
+    // listing is the corpus, read once for both.
+    let (claimed_scopes, ranked) = if query.is_empty() {
+        let all = index.all()?;
+        (live_claim_scopes(&coord, &all), all)
     } else {
-        index.search(&query)?
+        let mut held: Vec<EntityId> = coord
+            .iter()
+            .filter(|(_, c)| matches!(c, context::Coordination::Claimed { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        held.sort_by_key(|id| id.to_string());
+        (
+            live_claim_scopes(&coord, &index.rows_of(&held)?),
+            index.search(&query)?,
+        )
     };
 
     // The filters narrow what the search returned; they never re-order it.
@@ -1617,7 +1627,16 @@ pub fn find(
         // (TASK-8b46b41ff47b): the entity's file and its entries', and nothing
         // the coordination plane or another entity says. A client refreshes
         // with one `find` and one `show` of the ids whose revision moved.
-        let revisions = index.revisions()?;
+        // With a query, the revisions of the rows listed and no others.
+        let revisions = if query.is_empty() {
+            index.revisions()?
+        } else {
+            let listed: Vec<EntityId> = hits[..shown.min(local_total)]
+                .iter()
+                .map(|r| r.id.clone())
+                .collect();
+            index.revisions_of(&listed)?
+        };
         let store = Store::new(&repo.ank);
         // `state` beside `status`, from the plane already read above and in the
         // spelling `context --json` uses: the marker the human listing prints,
