@@ -167,20 +167,30 @@ jobs:
       # where this matrix has five. libtest says what was still running itself:
       # a test past 60 seconds prints `has been running for over 60 seconds`,
       # and one that ends prints its result, so the step below names every test
-      # that said the first and never the second. The output goes through tee
-      # to be read back; bash's PIPESTATUS keeps cargo's exit code.
+      # that said the first and never the second.
+      #
+      # **The copy is a process substitution, and never a pipe.** A pipeline
+      # ends when tee reads the end of its input, and on windows-latest a
+      # process the suite leaves running holds that input open: in rehearsal
+      # 50662014791 every suite had ended at 18:43 and `cargo test | tee` sat
+      # until the bound at 19:17. bash waits for cargo and not for a
+      # substitution, and so does the runner, which waits on the step's process
+      # rather than on its output: that is how the unpiped step always ended.
       - name: test
         id: test
         timeout-minutes: 60
         shell: bash
-        run: |
-          cargo test --locked --workspace --target ${{ matrix.target }} 2>&1 | tee "$RUNNER_TEMP/test.log"
-          exit "${PIPESTATUS[0]}"
+        run: cargo test --locked --workspace --target ${{ matrix.target }} > >(tee "$RUNNER_TEMP/test.log") 2>&1
 
       - name: what the test step left running
         if: always() && (steps.test.outcome == 'failure' || steps.test.outcome == 'cancelled')
         shell: bash
         run: |
+          case "$RUNNER_OS" in
+            Windows)
+              powershell.exe -NoProfile -NonInteractive -Command 'Get-CimInstance Win32_Process | Sort-Object CreationDate | Select-Object -Last 30 ProcessId, ParentProcessId, CreationDate, Name, CommandLine | Format-Table -Wrap -AutoSize | Out-String -Width 300' ;;
+            *) ps -eo pid,ppid,lstart,command | tail -n 30 ;;
+          esac
           [ -f "$RUNNER_TEMP/test.log" ] || exit 0
           log="$RUNNER_TEMP/test.lf.log"
           tr -d '\r' < "$RUNNER_TEMP/test.log" > "$log"
