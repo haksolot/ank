@@ -56,6 +56,7 @@ pub const ANK_INDEX_STEPS: &str = "ANK_INDEX_STEPS";
 pub const ANK_INDEX_REFRESHED: &str = "ANK_INDEX_REFRESHED";
 pub const ANK_TRACE_READS: &str = "ANK_TRACE_READS";
 pub const ANK_WATCH_DECLARE: &str = "ANK_WATCH_DECLARE";
+pub const ANK_MCP_CALL_SECONDS: &str = "ANK_MCP_CALL_SECONDS";
 
 /// Whether `ank init` and `ank watch` may add the checkout they run in to
 /// `watch.yml` (ADR-f6b8e6539335): yes, unless [`ANK_WATCH_DECLARE`] says `off`.
@@ -255,6 +256,16 @@ pub const VARIABLES: &[Variable] = &[
         changes: "`off` stops both verbs adding the checkout they run in to `watch.yml`; \
                   unset or anything else, `init` declares a checkout that has a commit, and \
                   `watch` declares the checkout it is started in",
+        interface: true,
+    },
+    Variable {
+        name: ANK_MCP_CALL_SECONDS,
+        read_by: "`ank mcp`",
+        changes: "how many seconds one tool call may run before the session ends it, with \
+                  every process it started, and answers it as a refusal with code 4; unset, \
+                  not a whole number, or zero, 3600. It must exceed the longest verifier \
+                  timeout a `done` called through the session runs, or that `done` is ended \
+                  before its verifiers are",
         interface: true,
     },
     Variable {

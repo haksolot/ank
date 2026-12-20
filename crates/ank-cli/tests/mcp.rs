@@ -1658,3 +1658,310 @@ fn the_skills_tool_takes_a_name_and_answers_that_skill_whole() {
     );
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+/// A session spoken to in raw bytes, with every reply read as it arrives.
+///
+/// **Bounded by progress and never by a sleep** (TASK-180d4fba4cc5). A reader
+/// thread hands each reply line over a channel, and [`Session::reply`] waits for
+/// the next one for a generous while: long enough that a loaded runner never
+/// trips it, short enough that a server that stopped answering fails the test
+/// instead of hanging the suite. The server is killed when the session is
+/// dropped, on a failed assertion too.
+struct Session {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    replies: std::sync::mpsc::Receiver<String>,
+    /// What marks a process as this session's in the system's table: the path
+    /// of the binary it serves from, and whatever the test adds.
+    markers: Vec<String>,
+}
+
+/// How long a test waits for one reply before calling the server hung. A
+/// progress bound: it is never what an assertion measures.
+const HUNG: std::time::Duration = std::time::Duration::from_secs(120);
+
+impl Session {
+    /// Serves from a link to the binary under `home`, so that every process
+    /// the session starts carries a path no other test's does: the server
+    /// spawns `current_exe()`, and `watch` takes no `--repo` that would name
+    /// the corpus instead. That path is what [`Drop`] hunts for.
+    fn start(repo: &Path, home: &Path, envs: &[(&str, &str)], markers: &[String]) -> Session {
+        let (key, value) = reader_home(home);
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).expect("the scratch home is writable");
+        let exe = bin.join(Path::new(ANK).file_name().expect("the binary has a name"));
+        if std::fs::hard_link(ANK, &exe).is_err() {
+            std::fs::copy(ANK, &exe).expect("the binary can be copied");
+        }
+        let tmp = home.join("tmp");
+        std::fs::create_dir_all(&tmp).expect("the scratch home is writable");
+        let mut cmd = Command::new(&exe);
+        cmd.arg("mcp")
+            .arg("--repo")
+            .arg(repo)
+            .env("ANK_AGENT", "test@ank.local")
+            .env(key, value)
+            // The suite may run under an agent's guards and its watch switch;
+            // a replay that goes red only there is measuring the shell.
+            .env_remove("ANK_GUARD_EDIT")
+            .env_remove("ANK_GUARD_CORPUS")
+            .env_remove("ANK_WATCH_DECLARE")
+            // An `edit` ended mid-way keeps its scratch file, by design: the
+            // text somebody typed is never discarded. Here it lands in the
+            // scratch home, which the test removes, and not in the suite's.
+            .env("TMPDIR", &tmp)
+            .env("TMP", &tmp)
+            .env("TEMP", &tmp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("the binary must have been built");
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().expect("piped");
+        let (tx, replies) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if !line.trim().is_empty() && tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut all = vec![exe.display().to_string()];
+        all.extend(markers.iter().cloned());
+        Session {
+            child,
+            stdin,
+            replies,
+            markers: all,
+        }
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        stdin.write_all(bytes).expect("the server reads its input");
+        stdin.write_all(b"\n").expect("the server reads its input");
+        stdin.flush().expect("the server reads its input");
+    }
+
+    fn reply(&mut self, what: &str) -> String {
+        self.replies
+            .recv_timeout(HUNG)
+            .unwrap_or_else(|e| panic!("no reply to {what} ({e}): the session stopped answering"))
+    }
+
+    /// Closes the client's side and waits for the server to end on it.
+    fn close(mut self) -> std::process::ExitStatus {
+        drop(self.stdin.take());
+        let deadline = std::time::Instant::now() + HUNG;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the server can be waited on") {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not end on end of input"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Session {
+    /// The server, and then every process still carrying a marker: on a failed
+    /// assertion this is what keeps a hung `watch` or editor from outliving
+    /// the test.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for (pid, _) in processes_carrying(&self.markers) {
+            kill_pid(&pid);
+        }
+    }
+}
+
+/// A line that is not UTF-8 is answered `-32700` and the session goes on
+/// (GitHub #877).
+///
+/// Measured before the fix: one byte `0xE9` on a line of its own ended the
+/// session at exit 0, and the `ping` written after it was never answered. A
+/// line that is JSON but for one such byte is as unattributable as one that is
+/// no JSON at all, so it gets the same answer, `id: null`.
+#[test]
+fn a_line_that_is_not_utf8_is_answered_as_a_parse_error_and_the_session_goes_on() {
+    let repo = corpus();
+    let home = scratch::dir("mcp-home");
+    let mut session = Session::start(&repo, &home, &[], &[]);
+
+    session.send(b"\xe9");
+    let bad = session.reply("a lone 0xE9 byte");
+    session.send(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"x\":\"caf\xe9\"}");
+    let latin = session.reply("a request carrying a Latin-1 byte");
+    session.send(br#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#);
+    let ping = session.reply("the ping after them");
+
+    for reply in [&bad, &latin] {
+        let doc: serde_yaml::Value = serde_yaml::from_str(reply).unwrap();
+        assert_eq!(doc["error"]["code"].as_i64(), Some(-32700), "{reply}");
+        assert!(doc["id"].is_null(), "{reply}");
+    }
+    let doc: serde_yaml::Value = serde_yaml::from_str(&ping).unwrap();
+    assert_eq!(doc["id"].as_i64(), Some(8), "{ping}");
+    assert!(doc["result"].is_mapping(), "{ping}");
+
+    let status = session.close();
+    assert!(status.success(), "the server exited {status:?}");
+    let _ = std::fs::remove_dir_all(&repo);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Every process whose command line carries one of `markers`, as `(pid, line)`.
+///
+/// Read from the system's own process table rather than from anything the
+/// server reports, since what is asserted is what the server failed to say.
+fn processes_carrying(markers: &[String]) -> Vec<(String, String)> {
+    let out = match cfg!(windows) {
+        true => Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
+            ])
+            .output(),
+        false => Command::new("ps")
+            .args(["-A", "-ww", "-o", "pid=", "-o", "args="])
+            .output(),
+    }
+    .expect("the process table can be listed");
+    let me = std::process::id().to_string();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let (pid, args) = l.split_once(' ')?;
+            Some((pid.to_string(), args.trim().to_string()))
+        })
+        .filter(|(pid, args)| {
+            *pid != me
+                && !args.contains("ProcessId")
+                && !args.contains("-o args=")
+                && markers.iter().any(|m| args.contains(m.as_str()))
+        })
+        .collect()
+}
+
+fn kill_pid(pid: &str) {
+    let _ = match cfg!(windows) {
+        true => Command::new("taskkill").args(["/F", "/PID", pid]).output(),
+        false => Command::new("kill").args(["-KILL", pid]).output(),
+    };
+}
+
+/// A call whose child would not end is refused within the bound the session
+/// states, leaves no process behind, and the next call is answered (GitHub
+/// #877).
+///
+/// Measured before the fix, under `timeout 6`: `ank_watch` with no argument
+/// declared the corpus in `watch.yml` and never answered, and so did `ank_edit`
+/// with no field under an `EDITOR` that sleeps; neither session answered the
+/// `ping` after it. The bound is shortened to two seconds through
+/// `ANK_MCP_CALL_SECONDS` so the test does not wait an hour, and the handshake
+/// is read to say so: a client is told the bound before it meets it.
+///
+/// **Every verb is still advertised**, `watch` and `edit` among them
+/// (ADR-fd98f4bc6dea): the repair bounds the call and withholds nothing.
+#[test]
+fn a_call_that_would_not_end_is_refused_within_the_stated_bound_and_the_session_goes_on() {
+    let repo = corpus();
+    let id = seeded_task(&repo);
+    let home = scratch::dir("mcp-home");
+    // The sleep's own number is the marker for the editor's process, which
+    // carries nothing else of this test's: the shell holding it is in the
+    // table by the same words.
+    let sleeper = format!("sleep {}", 7000 + std::process::id() % 2000);
+    let editor = format!("{sleeper}; :");
+    let mut session = Session::start(
+        &repo,
+        &home,
+        &[("ANK_MCP_CALL_SECONDS", "2"), ("EDITOR", editor.as_str())],
+        std::slice::from_ref(&sleeper),
+    );
+
+    session.send(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    let hello = session.reply("initialize");
+    session.send(br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    let list = session.reply("tools/list");
+    session.send(
+        br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ank_watch","arguments":{}}}"#,
+    );
+    let watch = session.reply("ank_watch with no argument");
+    session.send(
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"ank_edit","arguments":{{"arguments":["{id}"]}}}}}}"#
+        )
+        .as_bytes(),
+    );
+    let edit = session.reply("ank_edit with no field");
+    session.send(br#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#);
+    let ping = session.reply("the ping after them");
+    // Read while the server still runs, so that its own entry is excluded by
+    // pid and every other carrier of a marker is something a call left behind.
+    let server = session.child.id().to_string();
+    let left: Vec<_> = processes_carrying(&session.markers)
+        .into_iter()
+        .filter(|(pid, _)| *pid != server)
+        .collect();
+    let status = session.close();
+
+    let hello: serde_yaml::Value = serde_yaml::from_str(&hello).unwrap();
+    let instructions = hello["result"]["instructions"].as_str().unwrap_or("");
+    assert!(
+        instructions.contains("2 seconds"),
+        "the handshake states the bound: {instructions}"
+    );
+    let expected: Vec<String> = COMMANDS.iter().map(|c| c.name.to_string()).collect();
+    assert_eq!(advertised(&list), expected, "every verb stays advertised");
+
+    for (verb, reply, want) in [("watch", &watch, 3), ("edit", &edit, 4)] {
+        let doc: serde_yaml::Value = serde_yaml::from_str(reply).unwrap();
+        assert_eq!(doc["id"].as_i64(), Some(want), "{reply}");
+        let result = &doc["result"];
+        assert_eq!(
+            result["isError"].as_bool(),
+            Some(true),
+            "{verb} is refused: {reply}"
+        );
+        assert_eq!(
+            result["exitCode"].as_i64(),
+            Some(i64::from(ExitCode::Unavailable.code())),
+            "{verb} is refused with the code of a call not to be had: {reply}"
+        );
+        assert_eq!(
+            result["structuredContent"]["error"]["code"].as_i64(),
+            Some(i64::from(ExitCode::Unavailable.code())),
+            "{reply}"
+        );
+        let message = result["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            message.contains("2 seconds") && message.contains(verb),
+            "the refusal names the verb and the bound: {message}"
+        );
+    }
+    let pong: serde_yaml::Value = serde_yaml::from_str(&ping).unwrap();
+    assert_eq!(pong["id"].as_i64(), Some(5));
+    assert!(pong["result"].is_mapping(), "{ping}");
+
+    assert!(
+        left.is_empty(),
+        "a refused call left processes behind: {left:?}"
+    );
+    assert!(status.success(), "the server exited {status:?}");
+    let _ = std::fs::remove_dir_all(&repo);
+    let _ = std::fs::remove_dir_all(&home);
+}
