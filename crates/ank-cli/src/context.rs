@@ -1523,11 +1523,37 @@ pub(crate) fn coordination_of<'a>(
 /// actually bites is not reading: it is the verbs that resolve HEAD, where two
 /// live claims mean one is picked and the other ignored. Warning where the
 /// agent reads is a worse fit than answering where the agent acts.
+///
+/// **Several live claims under one identity resolve to the one taken last,
+/// ties to the lower id** (TASK-7ba906a7e482). This took the first entry the
+/// map yielded, and a `HashMap` yields in an order seeded per process: twenty
+/// runs of `context` over three claims named all three. The choice is a
+/// maximum over [`head_key`], a total order, so the map's iteration order no
+/// longer reaches what is printed; and `claim::on_task`, which `status`, `log`,
+/// `release` and `done` resolve HEAD through, takes the same maximum, so no two
+/// verbs name different tasks.
 pub(crate) fn held_in(map: &HashMap<EntityId, Coordination>, identity: &str) -> Option<EntityId> {
-    map.iter().find_map(|(id, state)| match state {
-        Coordination::Claimed { holder, .. } if holder == identity => Some(id.clone()),
-        _ => None,
-    })
+    map.iter()
+        .filter_map(|(id, state)| match state {
+            Coordination::Claimed {
+                holder, claimed, ..
+            } if holder == identity => Some((head_key(id, claimed), id)),
+            _ => None,
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, id)| id.clone())
+}
+
+/// The order HEAD is chosen by among one identity's claims: the greatest key
+/// wins. The moment the claim was taken first, read as seconds so that a stamp
+/// written without its seconds still compares; then the id reversed, so that of
+/// two claims taken in the same second the lower id wins. A stamp that does not
+/// read is older than any that does, never a reason to refuse.
+pub(crate) fn head_key(id: &EntityId, claimed: &str) -> (Option<i64>, std::cmp::Reverse<String>) {
+    (
+        crate::claim::parse_utc(claimed),
+        std::cmp::Reverse(id.to_string()),
+    )
 }
 
 /// The end-of-loop message (§5). A normal state, not an error: an agent in a

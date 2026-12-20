@@ -1320,6 +1320,8 @@ pub struct Standing {
 /// A live claim wins over a lapsed one. Holding two at once is a convention
 /// nothing enforces, so the tie is broken rather than left to ref order.
 pub fn on_task(cwd: &Path, identity: &str) -> Result<Option<Standing>> {
+    let key = |s: &Standing| crate::context::head_key(&s.id, &s.record.claimed);
+    let mut live_one: Option<Standing> = None;
     let mut lapsed_one: Option<Standing> = None;
     // One reading of the plane rather than a `rev-parse` and a `cat-file` per
     // ref (TASK-5690eae1e008). The record is the one the enumeration named, so
@@ -1364,12 +1366,20 @@ pub fn on_task(cwd: &Path, identity: &str) -> Result<Option<Standing>> {
             record: c,
             lapsed,
         };
-        if !lapsed {
-            return Ok(Some(standing));
+        // **The claim taken last, ties to the lower id**, the order
+        // `context::held_in` chooses by (TASK-7ba906a7e482). The first live ref
+        // in refname order was the lowest id, so `status` and `log` named one
+        // task while `context` named another.
+        let slot = if lapsed {
+            &mut lapsed_one
+        } else {
+            &mut live_one
+        };
+        if slot.as_ref().is_none_or(|held| key(&standing) > key(held)) {
+            *slot = Some(standing);
         }
-        lapsed_one.get_or_insert(standing);
     }
-    Ok(lapsed_one)
+    Ok(live_one.or(lapsed_one))
 }
 
 /// The warning [`on_task`] gives for a record it skipped.
