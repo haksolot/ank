@@ -9464,7 +9464,34 @@ pub fn reject(
         }
     }
 
-    store.write(&entity, base_version)?;
+    // **A write that fails takes the ref back, here and on origin** (GitHub
+    // #872): left behind, it anchors bytes nobody wrote, and the written-once
+    // refusal above turns every retry away. The remote is deleted first and
+    // with compare-and-swap on this tag, so a ref somebody else moved since is
+    // left alone; the write's own error is the one returned.
+    if let Err(failed) = store.write(&entity, base_version) {
+        let mut failed: CliError = failed.into();
+        if git::remote(cwd)?.is_some()
+            && !matches!(
+                git::push_ref(cwd, git::ORIGIN, &name, None, Some(&tag)),
+                Ok(git::Pushed::Ok)
+            )
+        {
+            failed = CliError::new(
+                ExitCode::Environment,
+                format!(
+                    "{}, and {name} could not be taken back from origin: {id} is still {}",
+                    failed.message,
+                    AdrStatus::Proposed.as_str()
+                ),
+            )
+            .with_hint(format!(
+                "git push --force-with-lease={name}:{tag} origin :{name}; ank reject {id} --reason \"<why>\""
+            ));
+        }
+        let _ = git::run(cwd, &["update-ref", "-d", &name, &tag]);
+        return Err(failed);
+    }
     record_entry(
         &store,
         repo,
