@@ -12,8 +12,8 @@
 # with itself, which is a correct test of the wrapper and no test at all of the
 # version.
 #
-# Ten literals across seven files carry the version today, which is nine more
-# chances to be careful than anyone gets right forever. This makes the
+# Twelve literals across eight files carry the version today, which is eleven
+# more chances to be careful than anyone gets right forever. This makes the
 # disagreement fail instead.
 #
 # Every disagreement is named, not the first one: a check that stops at the
@@ -106,8 +106,8 @@ compare() {
 # repair is not a gate back: the surface reports the version the dispatch hands
 # it, which is `ank-cli`'s, so the number a client reads is a number already
 # compared above. Gating the library too would have put a second literal here
-# whose only job was to be equal to the first -- one more of the ten, and the
-# whole argument of this script is that nobody keeps ten right forever.
+# whose only job was to be equal to the first -- one more of the twelve, and the
+# whole argument of this script is that nobody keeps twelve right forever.
 #
 # So the rule for this loop is what a release publishes as a file, and nothing
 # else. A library that starts telling a reader its own number belongs in one of
