@@ -9,7 +9,6 @@ status: in_progress
 scope:
   - flake.nix
   - flake.lock
-  - .github/workflows/probe-flake.yml
   - docs/install.md
 blocked_by: [TASK-733b9c3b636a]
 done_criteria: |
@@ -17,7 +16,7 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 schema: 4
-version: 3
+version: 4
 ---
 
 Implements ADR-87138375d899 (proposed): land it after Sean ratifies. Blocked by the manifests task only because both edit docs/install.md.
