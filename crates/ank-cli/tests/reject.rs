@@ -367,6 +367,63 @@ fn a_push_the_remote_refuses_exits_nine_and_keeps_nothing() {
     );
 }
 
+/// GitHub #872: the ref used to be created and pushed before the file was
+/// written, and a write that failed left it on both sides, so the written-once
+/// refusal turned every retry away. The write is made to fail by a concurrent
+/// edit, which the origin's `pre-receive` hook makes while the push is in
+/// flight: after the ref is pushed and before `store.write` compares versions.
+/// A version conflict and not a permission bit, so every platform exercises
+/// the same failure.
+#[test]
+fn a_write_that_fails_after_the_push_keeps_no_ref_and_a_retry_rejects() {
+    let c = Corpus::new("reject-write-fails", true);
+    let path = c.repo.join(".ank/entities").join(format!("{A}.md"));
+    let edited = c.repo.parent().unwrap().join("edited.md");
+    fs::write(&edited, c.file(A).replace("version: 1\n", "version: 2\n")).unwrap();
+    let posix = |p: &Path| p.to_str().unwrap().replace('\\', "/");
+    hook(
+        &c.origin.as_ref().unwrap().join("hooks/pre-receive"),
+        &format!(
+            "#!/bin/sh\ncp '{}' '{}'\nrm -f \"$0\"\nexit 0\n",
+            posix(&edited),
+            posix(&path)
+        ),
+    );
+
+    let out = c.ank(&["reject", A, "--reason", WHY]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "the concurrent edit is a conflict: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(c.local_ref(&reject_ref(A)), None, "no ref kept here");
+    assert_eq!(c.origin_ref(&reject_ref(A)), None, "nor on origin");
+    let file = c.file(A);
+    assert_eq!(field(&file, "status"), Some("proposed"), "{file}");
+    assert_eq!(
+        field(&file, "version"),
+        Some("2"),
+        "the edit stands: {file}"
+    );
+
+    let out = c.ank(&["reject", A, "--reason", WHY]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the retry rejects: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let file = c.file(A);
+    assert_eq!(field(&file, "status"), Some("rejected"), "{file}");
+    let tag = c
+        .local_ref(&reject_ref(A))
+        .expect("the retry wrote the ref");
+    assert_eq!(c.origin_ref(&reject_ref(A)), Some(tag));
+}
+
 #[test]
 fn a_document_that_is_not_proposed_is_refused_at_seven_and_nothing_is_written() {
     let c = Corpus::new("reject-accepted", false);

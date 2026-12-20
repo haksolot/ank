@@ -429,7 +429,7 @@ jobs:
       # History, for the same reason as the test job: this one reads `ank check
       # --json` to decide what to anchor, and a check that cannot walk history
       # answers about a corpus it could not fully read.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
 
@@ -450,7 +450,7 @@ jobs:
       # The binary the test job built, rather than one this job compiles. It
       # `needs` that job, so the artefact exists whenever this runs, and the two
       # cannot disagree about what they are attesting: it is the same file.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ank-ubuntu
           path: ${{ runner.temp }}/bin

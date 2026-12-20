@@ -924,6 +924,10 @@ pub fn run_until(
             )
             .with_hint(format!("{} -c {:?}", sh.display(), v.run))
         })?;
+    #[cfg(windows)]
+    let tree = job::Job::around(&child);
+    #[cfg(not(windows))]
+    let tree = ();
 
     let mut timed_out = false;
     let status = loop {
@@ -931,12 +935,12 @@ pub fn run_until(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if stop() {
-                    kill_tree(&mut child);
+                    kill_tree(&mut child, &tree);
                     let _ = std::fs::remove_file(&out_path);
                     return Ok(None);
                 }
                 if started.elapsed() >= v.timeout {
-                    kill_tree(&mut child);
+                    kill_tree(&mut child, &tree);
                     timed_out = true;
                     break std::process::ExitStatus::default();
                 }
@@ -1016,29 +1020,116 @@ pub fn run_until(
 /// Kills a verifier and everything it started, then reaps it.
 ///
 /// On Unix the verifier leads a process group of its own and the group is
-/// killed whole. On Windows `taskkill /T` walks the tree from the shell down.
-/// Both through a process rather than a binding: no crate enters for one
-/// signal, and the shell's own kill is the fallback when neither runs.
-fn kill_tree(child: &mut std::process::Child) {
+/// killed whole, through `kill` rather than a binding: no crate enters for one
+/// signal.
+///
+/// On Windows the verifier's shell is held in a job object from the moment it
+/// is spawned, and the job is terminated whole. A process joins its creator's
+/// job when it is created and stays in it whatever becomes of its parent, so
+/// the job reaches what a walk by parent links cannot: a child whose shell has
+/// already exited, and one created while the walk runs. `taskkill /T` was that
+/// walk, and it left such a child holding the standard output and error the
+/// shell had inherited from ank, so ank exited and its pipes stayed open
+/// (TASK-35b2c8095410). It stays the fallback when no job could be made.
+fn kill_tree(child: &mut std::process::Child, tree: &Tree) {
     let pid = child.id().to_string();
     #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    {
+        let _ = tree;
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     #[cfg(windows)]
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    {
+        if !tree.as_ref().is_some_and(job::Job::terminate) {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
     #[cfg(not(any(unix, windows)))]
-    let _ = pid;
+    let _ = (pid, tree);
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// What [`kill_tree`] needs beside the child to reach everything it started.
+#[cfg(windows)]
+type Tree = Option<job::Job>;
+#[cfg(not(windows))]
+type Tree = ();
+
+/// A Windows job object holding one verifier's process tree.
+///
+/// **An `unsafe` block, and why it is worth one.** The standard library states
+/// no job object, and the alternative, a tree walk by parent links, is the
+/// defect this module exists to close (TASK-35b2c8095410). The four calls are
+/// from kernel32, which std already links, on handles this module owns or
+/// borrows for the duration of the call, so no crate enters for them, as for
+/// `index.rs`'s file identity.
+///
+/// The shell is assigned once it is spawned, which leaves the instant before
+/// the assignment: a process the shell creates in it is outside the job. An
+/// MSYS shell spends far longer than that loading its runtime before it can
+/// create anything, and the fallback below the job is the walk that would have
+/// run anyway. The job carries no limit: a verifier that passes keeps whatever
+/// it left running, as on Unix, and only a stop or a timeout terminates it.
+#[cfg(windows)]
+mod job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    pub struct Job(*mut c_void);
+
+    impl Job {
+        /// A new job holding `child`, or `None` when either call fails.
+        pub fn around(child: &std::process::Child) -> Option<Job> {
+            // SAFETY: both pointers may be null, which asks for an unnamed job
+            // with default security; a null return is a failure and is never
+            // used as a handle.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+            if handle.is_null() {
+                return None;
+            }
+            let job = Job(handle);
+            // SAFETY: `job.0` is the handle just created and owned here, and
+            // the process handle is `child`'s, valid while `child` is borrowed.
+            let assigned =
+                unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle().cast()) } != 0;
+            assigned.then_some(job)
+        }
+
+        /// Terminates every process in the job; false when the call fails.
+        pub fn terminate(&self) -> bool {
+            // SAFETY: `self.0` is a job handle this value owns and has not
+            // closed.
+            unsafe { TerminateJobObject(self.0, 1) != 0 }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is owned by this value and closed only here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 /// The code 5 a failed verifier deserves, with the elapsed time when it ran out
