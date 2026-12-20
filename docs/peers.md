@@ -359,7 +359,7 @@ Omar finishes on `task/trace`:
 
     $ cd /work/api && echo "// reads X-Trace-Id" >> src/routes.ts && git commit -qam "read X-Trace-Id"
     $ cd /work/api && ANK_AGENT=human:omar ank done --proof commit:$(git rev-parse --short HEAD)
-    proof recorded: commit -> 39c7d60
+    proof recorded: commit -> 39c7d60e4b1a9f2c58d3e07b6a41f9c2d8e5b713
     TASK-e799393f5249 -> done
 
 <!-- replay peers
