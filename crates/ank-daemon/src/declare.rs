@@ -459,6 +459,10 @@ pub fn add(
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let path = root.display().to_string();
     let value = scalar(&path);
+    // Held from the read to the rename, and dropped with this function: two
+    // inits at one moment each add to the file the other wrote, rather than
+    // both editing the one they found and the second rename erasing the first.
+    let _held = hold(file)?;
     let existing = match std::fs::read_to_string(file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -469,6 +473,7 @@ pub fn add(
             ))
         }
     };
+    gate::inside();
     let written = match existing {
         None => format!("schema: {SUPPORTED_SCHEMA}\nwatch:\n  {identity}: {value}\n"),
         Some(text) => {
@@ -671,6 +676,52 @@ fn rewritten(doc: &WatchFileDoc, identity: &str, path: &str) -> String {
     out
 }
 
+/// Takes the declaration for this process, waiting while another holds it.
+///
+/// **Beside `watch.yml` and never on it**, because [`write`] replaces that file
+/// by a rename: a lock on the old inode would be held on a file nobody reads
+/// any more, and the next writer would open the new one and take its lock at
+/// once.
+///
+/// **`std::fs::File::lock`**, which is `flock` on Linux and macOS and
+/// `LockFileEx` on Windows: an advisory whole-file lock every platform ank
+/// ships to has, taken by the OS on the open file and released by the OS when
+/// the holder exits, killed included, so a crashed `init` never leaves a stale
+/// lock behind it the way a lock *file* created and deleted would. The file
+/// stays where it is and holds nothing; only the lock on it means anything.
+///
+/// A filesystem that has no locks at all (`Unsupported`) is declared on
+/// without one, as before this existed, rather than refusing every init on it.
+fn hold(file: &Path) -> Result<Option<std::fs::File>> {
+    let failed =
+        |e: std::io::Error| Fail::new(ExitCode::Environment, format!("{}: {e}", file.display()));
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file.with_file_name(format!("{WATCH_FILE}.lock")))
+        .map_err(failed)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            gate::blocked();
+            match lock.lock() {
+                Ok(()) => Ok(Some(lock)),
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+                Err(e) => Err(failed(e)),
+            }
+        }
+        Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            Ok(None)
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
+    }
+}
+
 /// Replaces the file in one rename, so a watcher re-reading it never sees half
 /// of it.
 fn write(file: &Path, text: &str) -> Result<()> {
@@ -685,6 +736,48 @@ fn write(file: &Path, text: &str) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         failed(e)
     })
+}
+
+/// The instrument the tests through the binary arrange a race with
+/// ([`ank_contract::env::ANK_WATCH_DECLARE_GATE`]), and nothing when it is
+/// unset.
+///
+/// **A gate, never a delay.** A sleep inside the window would make an overlap
+/// likely and prove nothing on the run it missed; this holds each process at a
+/// named point until the test says go, so the test decides the interleaving
+/// and reads which point every process reached.
+mod gate {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// How long a gated process waits for its go before going on alone: only
+    /// a test that died without killing what it started is ever this late.
+    const ABANDONED: Duration = Duration::from_secs(120);
+
+    fn marker(what: &str) -> Option<PathBuf> {
+        let dir = std::env::var_os(ank_contract::env::ANK_WATCH_DECLARE_GATE)?;
+        Some(PathBuf::from(dir).join(format!("{}.{what}", std::process::id())))
+    }
+
+    /// Marks that another process holds the declaration and this one waits.
+    pub(super) fn blocked() {
+        if let Some(m) = marker("blocked") {
+            let _ = std::fs::write(m, "");
+        }
+    }
+
+    /// Marks that the file has been read and is about to be written back, and
+    /// waits for the test's go.
+    pub(super) fn inside() {
+        let (Some(read), Some(go)) = (marker("read"), marker("go")) else {
+            return;
+        };
+        let _ = std::fs::write(read, "");
+        let since = Instant::now();
+        while !go.exists() && since.elapsed() < ABANDONED {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[cfg(test)]
