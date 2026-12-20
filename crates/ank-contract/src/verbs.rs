@@ -1846,10 +1846,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             switch("--free"),
             switch("--all"),
             switch("--peers"),
+            flag("--fields"),
         ],
         refuses: &[
             refuses(ExitCode::Generic, "--type names a kind the registry does not declare"),
             refuses(ExitCode::Generic, "--scope names nothing inside this repository"),
+            refuses(ExitCode::Generic, "--fields without --json, or naming a field outside its vocabulary"),
         ],
         notes: &[
             "--status filters on the stored status; a claimed row still displays as [claimed:who]",
@@ -1858,6 +1860,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--all includes the entities in .ank/archive/entities/, each row marked archived; without it the archive is neither read nor listed",
             "--peers adds each declared peer's rows after this corpus's, read at the peer's default branch with its claims, addressed <id>@<peer>; --scope narrows this corpus only, and a peer that cannot be read is one warning",
             "--json gives each row a revision, a hex digest of the entity's file and of the files of the log entries about it in identifier order: it moves when one of them does and only then; state, the coordination plane, and what derives from other entities, such as unblocks, are outside it, and without --all so are archived entries",
+            // The vocabulary is the registry's frontmatter keys in its order,
+            // then the three fields `show --json` derives. This crate depends on
+            // nothing, so the list is written here and held to the registry by
+            // `find_fields_refuses_without_json_and_names_the_vocabulary_help_lists`
+            // (TASK-bc7772260435).
+            "--fields <name>,... with --json adds each named field to every row after its own keys, a frontmatter key with the value the entity's file holds and coordination, log_total and log_last (the newest entry of show's log) as show --json gives them; a row whose kind has no such key omits it, a name the row already carries adds nothing, and the order is the vocabulary's: id, type, slug, title, created, author, status, scope, blocked_by, done_criteria, criteria_by, verify, method, proof, verified, schema, version, constraint, see, enforced_by, amends, supersedes, ratified, anchor, references, about, seq, records, coordination, log_total, log_last",
         ],
         refuses_globals: &[],
         // `corpus` and `results[].created` are the second demonstration of what
@@ -1873,6 +1881,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             // Each row carries the declared peer it lives in, null for one of
             // this corpus (ADR-67f7abf3657e).
             when("with --peers", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), opt("peer", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str), f("revision", Type::Str)]))]),
+            // What a board draws (TASK-bc7772260435): the named fields after the
+            // row's own, here the five a graph of the tasks asks for. Another
+            // list of names is another set of keys, in the vocabulary's order.
+            when("with --type task --fields scope,blocked_by,coordination,log_total,log_last", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str), f("revision", Type::Str), f("scope", Type::Strings), f("blocked_by", Type::Strings), opt("coordination", Type::Str), f("log_total", Type::Num), opt("log_last", Type::Object(LOG_ENTRY))]))]),
         ],
         owner_task: None,
     },

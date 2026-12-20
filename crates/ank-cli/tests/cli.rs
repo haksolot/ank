@@ -13855,6 +13855,8 @@ fn valid_value(flag: &str) -> &'static str {
         "--title" => "A title",
         "--constraint" => "A rule.",
         "--body" => "Some prose.",
+        // A name the vocabulary declares (TASK-bc7772260435).
+        "--fields" => "scope",
         other => panic!("no valid value declared for {other}: add one rather than guess"),
     }
 }
@@ -13955,9 +13957,16 @@ fn every_flag_the_help_offers_can_be_given_to_the_verb() {
     // message, so the positional this walk hands `log` is refused beside it
     // (ADR-a8f9c603a0e7, TASK-a6c9d98a38ac). `ank check --strict` is the
     // third: it exists to turn a corpus with signals red, so its code is
-    // meant to differ from the code without it (ADR-55460a57353a).
-    const SELECTS_AN_ACT: [(&str, &str); 3] =
-        [("init", "--at"), ("log", "--method"), ("check", "--strict")];
+    // meant to differ from the code without it (ADR-55460a57353a). `ank find
+    // --fields` is the fourth: it shapes the rows of `--json` and its criterion
+    // refuses it at exit 1 alone, so given by itself it is a call to correct
+    // and never a flag the help lies about (TASK-bc7772260435).
+    const SELECTS_AN_ACT: [(&str, &str); 4] = [
+        ("init", "--at"),
+        ("log", "--method"),
+        ("check", "--strict"),
+        ("find", "--fields"),
+    ];
 
     let mut walked = 0;
     for (verb, positionals) in verbs {
@@ -14949,7 +14958,10 @@ const GLOB_FLAGS: [(&str, &str); 3] = [
 /// path if it is called `--scope`" — is exactly what would let the next
 /// `--under <glob>` through in silence, which is the failure this whole task is
 /// a correction of.
-const NOT_A_PATH: [&str; 48] = [
+const NOT_A_PATH: [&str; 49] = [
+    // Names of fields a row of `find --json` gains, drawn from a vocabulary
+    // the registry declares, and never a file (TASK-bc7772260435).
+    "--fields",
     // Who may ratify, what a reviewer should know of the key, and the date it
     // stops ratifying: an email, prose and a day (ADR-5c6db7a161b8).
     "--principal",
@@ -21807,8 +21819,9 @@ fn every_golden_conforms_to_the_shape_its_verb_declares() {
     // `tests/reject.rs`, and forty-one since TASK-e74920bd2d0f, which gave
     // `hooks status` one, pinned in `tests/hooks_status.rs`, and forty-two
     // since TASK-a28199e148a1, which gave `show` over several ids one, mixing
-    // a task and an ADR.
-    assert_eq!(checked, 42, "one fixture per document the surface returns");
+    // a task and an ADR, and forty-three since TASK-bc7772260435, which gave
+    // `find --fields` one.
+    assert_eq!(checked, 43, "one fixture per document the surface returns");
     // **A declaration is unexercised when no instance of it anywhere carries a
     // row**, which is the reading this list is about (TASK-fbdf25e30058). It
     // used to be one instance at a time: a path went on the list every time the
@@ -30429,4 +30442,329 @@ fn find_json_starts_as_many_git_processes_as_before_the_revision() {
         (4, 8),
         "find --json, without and with --peers, starts this many git processes"
     );
+}
+
+// ---------------------------------------------------------------------------
+// find --json --fields (TASK-bc7772260435)
+// ---------------------------------------------------------------------------
+
+/// Every name `find --fields` takes, read where the criterion says it comes
+/// from: each frontmatter key the registry declares for some kind, in the
+/// registry's order, then the three fields `show --json` derives.
+fn find_field_vocabulary() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for kind in ank_core::KINDS {
+        for field in kind.fields {
+            if !names.contains(&field.name) {
+                names.push(field.name);
+            }
+        }
+    }
+    names.extend(["coordination", "log_total", "log_last"]);
+    names
+}
+
+/// A corpus of exactly forty entities, in which every derived field has
+/// something to say: blocking chains, three live claims held by three
+/// identities, four entries written through `ank log`, a task whose body still
+/// carries a `## Log` section, and ADRs, which carry no `blocked_by`.
+fn forty_entities() -> Repo {
+    let r = Repo::new();
+    for i in 0..29 {
+        let id = format!("TASK-bc77000000{i:02x}");
+        r.seed_task_scoped(&id, &format!("crates/c{i}/**"));
+        if i % 3 == 2 {
+            r.blocked(&id, &[&format!("TASK-bc77000000{:02x}", i - 1)]);
+        }
+    }
+    r.seed_task_with_body_log("TASK-bc770000001d", "A line of the previous layout.");
+    for i in 0..6 {
+        r.seed_adr(
+            &format!("ADR-bc77000001{i:02x}"),
+            "A rule.",
+            &format!("src/m{i}/**"),
+        );
+    }
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "forty"]);
+    for (who, task, notes) in [
+        ("a@ank", "TASK-bc7700000000", 2),
+        ("b@ank", "TASK-bc7700000003", 1),
+        ("c@ank", "TASK-bc7700000006", 1),
+    ] {
+        let out = r.ank(who, &["claim", task]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        for n in 0..notes {
+            let out = r.ank(who, &["log", task, &format!("Note {n} on {task}.")]);
+            assert_eq!(code(&out), 0, "{}", stderr(&out));
+        }
+    }
+    r
+}
+
+/// The frontmatter of a `show --json` page's `content`, parsed.
+fn frontmatter_of(content: &str) -> serde_yaml::Value {
+    let rest = content
+        .strip_prefix("---\n")
+        .expect("an entity opens with its frontmatter");
+    let end = rest.find("\n---\n").expect("and closes it");
+    serde_yaml::from_str(&rest[..=end]).expect("the frontmatter is YAML")
+}
+
+/// **One `find --fields` call answers what forty `show`s would**
+/// (TASK-bc7772260435): for every entity of the corpus, the scope and the
+/// blocked_by its file holds, and the coordination, log_total and most recent
+/// log entry `show --json` gives it.
+#[test]
+fn find_fields_gives_each_of_forty_entities_what_show_gives_it() {
+    let r = forty_entities();
+    let out = r.ank(
+        "reader@ank",
+        &[
+            "find",
+            "--json",
+            "--fields",
+            "scope,blocked_by,coordination,log_total,log_last",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let doc: serde_yaml::Value = serde_yaml::from_str(&stdout(&out)).unwrap();
+    let rows = doc["results"].as_sequence().unwrap().clone();
+    assert_eq!(rows.len(), 40, "the fixture holds forty entities: {doc:?}");
+
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    let mut args: Vec<&str> = vec!["show"];
+    args.extend(ids.iter().map(String::as_str));
+    args.push("--json");
+    let out = r.ank("reader@ank", &args);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let shown: serde_yaml::Value = serde_yaml::from_str(&stdout(&out)).unwrap();
+    let pages = shown["entities"].as_sequence().unwrap();
+    assert_eq!(pages.len(), 40);
+
+    let (mut claimed, mut logged, mut blocked) = (0, 0, 0);
+    for (row, page) in rows.iter().zip(pages) {
+        let id = row["id"].as_str().unwrap();
+        assert_eq!(page["id"].as_str(), Some(id), "show answers in order");
+        let file = frontmatter_of(page["content"].as_str().unwrap());
+        assert_eq!(row["scope"], file["scope"], "{id}: scope");
+        assert!(row["scope"].as_sequence().is_some(), "{id}: {row:?}");
+        match page.get("blocked_by") {
+            Some(edges) => {
+                let from_show: Vec<&str> = edges
+                    .as_sequence()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["id"].as_str().unwrap())
+                    .collect();
+                let from_find: Vec<&str> = row["blocked_by"]
+                    .as_sequence()
+                    .unwrap_or_else(|| panic!("{id}: a task row carries blocked_by: {row:?}"))
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect();
+                assert_eq!(from_find, from_show, "{id}: blocked_by");
+                assert_eq!(row["blocked_by"], file["blocked_by"], "{id}: as filed");
+                blocked += usize::from(!from_find.is_empty());
+            }
+            None => assert!(
+                row.get("blocked_by").is_none(),
+                "{id}: a kind with no blocked_by omits it: {row:?}"
+            ),
+        }
+        assert_eq!(
+            row["coordination"], page["coordination"],
+            "{id}: coordination"
+        );
+        assert!(
+            row.get("coordination").is_some(),
+            "{id}: present, null or not"
+        );
+        assert_eq!(row["log_total"], page["log_total"], "{id}: log_total");
+        let last = page["log"]
+            .as_sequence()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or(serde_yaml::Value::Null);
+        assert_eq!(row["log_last"], last, "{id}: log_last");
+        claimed += usize::from(!row["coordination"].is_null());
+        logged += usize::from(row["log_total"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(claimed, 3, "three claims are live: {doc:?}");
+    assert!(logged >= 3, "the fixture logs on three tasks: {doc:?}");
+    assert!(blocked >= 9, "the fixture blocks nine tasks: {doc:?}");
+}
+
+/// A frontmatter key is added under its name with the value the file holds,
+/// typed as JSON reads it; a row whose kind declares no such key omits it.
+#[test]
+fn find_fields_adds_what_the_file_holds_and_omits_what_its_kind_lacks() {
+    let r = Repo::new().with_verifiers("verifiers:\n  ok:\n    run: echo fine\n");
+    r.seed_task_with("TASK-bc7700000a01", Some("It holds, once."), &["ok"]);
+    r.seed_adr("ADR-bc7700000a02", "A rule to keep.", "src/**");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed"]);
+    let out = r.ank(
+        "reader@ank",
+        &[
+            "find",
+            "--json",
+            "--fields",
+            "constraint,done_criteria,verify,schema,type,status",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json = stdout(&out);
+    let doc: serde_yaml::Value = serde_yaml::from_str(&json).unwrap();
+    let rows = doc["results"].as_sequence().unwrap();
+    let row = |id: &str| {
+        rows.iter()
+            .find(|r| r["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("{id} listed: {json}"))
+            .clone()
+    };
+    let task = row("TASK-bc7700000a01");
+    assert_eq!(
+        task["done_criteria"].as_str(),
+        Some("It holds, once.\n"),
+        "{json}"
+    );
+    assert_eq!(
+        task["schema"].as_u64(),
+        Some(1),
+        "an integer is a number: {json}"
+    );
+    assert_eq!(task["type"].as_str(), Some("task"), "{json}");
+    assert_eq!(
+        task["verify"].as_sequence().map(|s| s.len()),
+        Some(1),
+        "{json}"
+    );
+    assert!(task.get("constraint").is_none(), "{json}");
+    let adr = row("ADR-bc7700000a02");
+    assert_eq!(
+        adr["constraint"].as_str(),
+        Some("A rule to keep.\n"),
+        "{json}"
+    );
+    assert!(adr.get("done_criteria").is_none(), "{json}");
+    assert!(adr.get("verify").is_none(), "{json}");
+    // `status` is already on every row: naming it adds no second key.
+    assert_eq!(json.matches("\"status\":").count(), 2, "{json}");
+}
+
+/// Refused at exit 1 without `--json`, and an unknown name prints nothing and
+/// names every declared one; `help --json` lists the same vocabulary.
+#[test]
+fn find_fields_refuses_without_json_and_names_the_vocabulary_help_lists() {
+    let r = Repo::new();
+    r.seed_task("TASK-bc7700000b01", Some("It holds."));
+    let out = r.ank("reader@ank", &["find", "--fields", "scope"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("--json"), "{}", stderr(&out));
+
+    let out = r.ank(
+        "reader@ank",
+        &["find", "--json", "--fields", "scope,colour"],
+    );
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+    let vocabulary = find_field_vocabulary();
+    let said = stderr(&out);
+    assert!(said.contains("colour"), "{said}");
+    for name in &vocabulary {
+        assert!(said.contains(name), "the refusal names {name}: {said}");
+    }
+
+    let help = stdout(&r.ank("reader@ank", &["help", "find", "--json"]));
+    let help: serde_yaml::Value = serde_yaml::from_str(&help).unwrap();
+    let verb = &help["verbs"][0];
+    let flags: Vec<&str> = verb["flags"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert!(flags.contains(&"--fields"), "{flags:?}");
+    let note = verb["notes"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.as_str())
+        .find(|n| n.starts_with("--fields"))
+        .expect("a note declares the vocabulary");
+    let listed: Vec<&str> = note.rsplit_once(": ").unwrap().1.split(", ").collect();
+    assert_eq!(listed, vocabulary, "help lists the vocabulary: {note}");
+}
+
+/// **Every field named, and not one more git process** (ADR-cc65f1388a71),
+/// counted with `GIT_TRACE` at an absolute path over the forty entities, with
+/// and without a declared peer read.
+#[test]
+fn find_fields_starts_as_many_git_processes_as_find_json() {
+    let peer = Repo::new();
+    peer.seed_task("TASK-bc7700000c01", Some("It holds over there."));
+    peer.git(&["add", "-A"]);
+    peer.git(&["commit", "-qm", "peer"]);
+    let r = forty_entities();
+    let out = r.ank(
+        "reader@ank",
+        &["config", "peers.there", peer.0.to_str().unwrap()],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        code(&r.ank("reader@ank", &["find", "--json", "--peers"])),
+        0
+    );
+
+    let every = find_field_vocabulary().join(",");
+    let starts = |args: &[&str], tag: &str| -> usize {
+        let trace = r.0.join(format!("trace-bc77-{tag}.txt"));
+        let out = r
+            .ank_invocation("reader@ank", args, &r.0)
+            .env("GIT_TRACE", &trace)
+            .output()
+            .expect("the binary must have been built");
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        let text = std::fs::read_to_string(&trace).expect("git must have written the trace");
+        let _ = std::fs::remove_file(&trace);
+        text.lines()
+            .filter(|l| l.contains("trace: built-in: git "))
+            .count()
+    };
+    let plain = starts(&["find", "--json"], "plain");
+    let fields = starts(&["find", "--json", "--fields", &every], "fields");
+    let peers = starts(&["find", "--json", "--peers"], "peers");
+    let both = starts(&["find", "--json", "--peers", "--fields", &every], "both");
+    assert!(plain > 0, "the trace counted something");
+    assert_eq!(
+        (fields, both),
+        (plain, peers),
+        "--fields starts no git process of its own"
+    );
+}
+
+/// The `--fields` document a board asks for, pinned over the golden corpus's
+/// tasks (ADR-6fd69efb629c).
+#[test]
+fn json_golden_find_with_fields() {
+    let r = golden_repo();
+    let out = r.ank(
+        AGENT,
+        &[
+            "find",
+            "--type",
+            "task",
+            "--json",
+            "--fields",
+            "scope,blocked_by,coordination,log_total,log_last",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    fixture::pin("find-fields", &stdout(&out));
 }
