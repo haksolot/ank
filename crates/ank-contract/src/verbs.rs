@@ -310,6 +310,18 @@ const SHOW_OTHER: &[Field] = &[
     f("content", Type::Str),
 ];
 
+/// `show` over two ids or more: each element the one-id document of its kind,
+/// without the `contract` the document carries once at its top.
+const SHOW_MANY: &[Field] = &[f(
+    "entities",
+    Type::OneOf(&[
+        when("over a task", SHOW_TASK),
+        when("over an ADR", SHOW_ADR),
+        when("over a spec", SHOW_SPEC),
+        when("over a log entry", SHOW_OTHER),
+    ]),
+)];
+
 const CONTEXT_OUT: &[Field] = &[
     f("mode", Type::Str),
     opt("head", Type::Str),
@@ -843,6 +855,10 @@ const HELP_OUT: &[Field] = &[f(
                         f("name", Type::Str),
                         f("type", Type::Str),
                         f("nullable", Type::Bool),
+                        // Null but under an array whose rows are one of
+                        // several shapes: there, the alternative this row
+                        // belongs to, named as that shape's `when`.
+                        opt("when", Type::Str),
                     ]),
                 ),
             ]),
@@ -1562,21 +1578,31 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "the entity whole, frontmatter and body, byte for byte",
         subcommands: &[],
         kinds: &[],
+        // As many ids as the caller names, read in one process: a client that
+        // reads forty entities starts one ank and not forty, and the git
+        // processes it starts do not grow with the ids (ADR-cc65f1388a71,
+        // issue #893).
         min_positionals: 1,
-        max_positionals: 1,
-        positional_help: "<id>",
+        max_positionals: usize::MAX,
+        positional_help: "<id>...",
         flags: &[],
         refuses: &[
             refuses(ExitCode::NotFound, "no such entity, or the prefix matches more than one"),
             UNPARSEABLE_CALL,
         ],
-        notes: &[],
+        notes: &[
+            "several ids print each entity as show prints it alone, in the order given, and an id given twice once, at its first position; --json is then one document whose entities are the one-id documents without contract",
+            "one id that names nothing, or a prefix matching several, refuses the whole call: nothing is printed, and every id that failed is named",
+        ],
         refuses_globals: &[],
+        // The one-id documents are what they were before several ids were
+        // read, so no client of them breaks (ADR-6fd69efb629c).
         output: &[
             when("over a task", SHOW_TASK),
             when("over an ADR", SHOW_ADR),
             when("over a spec", SHOW_SPEC),
             when("over a log entry", SHOW_OTHER),
+            when("with two or more ids", SHOW_MANY),
         ],
         owner_task: None,
     },

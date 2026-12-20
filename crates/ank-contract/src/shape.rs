@@ -93,6 +93,16 @@ pub enum Type {
     Object(&'static [Field]),
     /// An array of documents, each with these fields.
     Array(&'static [Field]),
+    /// An array of documents, each of which is exactly one of these shapes,
+    /// named by its `when` (TASK-a28199e148a1).
+    ///
+    /// For an array whose rows are documents of different kinds -- `show` over
+    /// a task and an ADR returns both pages -- where one shape would have to be
+    /// the union with the differing fields marked absent-able, the description
+    /// [`Shape`] already refuses: a client would be left to work out which
+    /// halves go together. Each alternative is declared whole instead, and
+    /// `help --json` names the one every row under it belongs to.
+    OneOf(&'static [Shape]),
     /// A value whose JSON type is stated by the document rather than by the
     /// shape: a string field named `type` beside it, one of `integer`,
     /// `boolean`, `string` or `list`, says which (GitHub #784). The type a
@@ -113,15 +123,26 @@ impl Type {
             Type::Bool => "boolean",
             Type::Strings => "string[]",
             Type::Object(_) => "object",
-            Type::Array(_) => "object[]",
+            Type::Array(_) | Type::OneOf(_) => "object[]",
             Type::Any => "any",
         }
     }
 
-    /// The fields of a nested shape, empty for a scalar.
+    /// The fields of a nested shape, empty for a scalar and for [`Type::OneOf`],
+    /// whose fields belong to each alternative and are read from
+    /// [`Type::alternatives`].
     pub const fn fields(self) -> &'static [Field] {
         match self {
             Type::Object(f) | Type::Array(f) => f,
+            _ => &[],
+        }
+    }
+
+    /// The shapes a row of a [`Type::OneOf`] may take, empty for every other
+    /// type.
+    pub const fn alternatives(self) -> &'static [Shape] {
+        match self {
+            Type::OneOf(shapes) => shapes,
             _ => &[],
         }
     }

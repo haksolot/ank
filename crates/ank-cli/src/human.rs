@@ -10859,57 +10859,217 @@ fn report_amend(inv: &Invocation, id: &EntityId, changes: &[String], out: &mut d
 /// `ank log <id>` — the same budget with no entity to pay for — is the command
 /// the cut names (TASK-6c0463fb4319).
 pub fn show(inv: &Invocation, repo: &Repo, cfg: &Config, out: &mut dyn Write) -> Result<ExitCode> {
-    let raw = inv.positionals.first().ok_or_else(|| {
-        CliError::new(ExitCode::Generic, "show expects an id").with_hint("ank show <id>")
-    })?;
-    // `<id>@<peer>` reads the peer's corpus, and the page is still the
-    // reader's: its budget is this corpus's (ADR-c23bef1cc93e).
-    match crate::repo::reach(repo, cfg, "show", raw)? {
-        crate::repo::Reach::Here(prefix) => show_in(inv, repo, None, cfg, prefix, out),
-        crate::repo::Reach::Peer(peer, prefix) => {
-            show_in(inv, &peer.repo, Some(&peer), cfg, prefix, out)
+    if inv.positionals.is_empty() {
+        return Err(
+            CliError::new(ExitCode::Generic, "show expects an id").with_hint("ank show <id>")
+        );
+    }
+    // **Every id is resolved before anything is printed** (TASK-a28199e148a1).
+    // A call naming forty ids is one question, and an answer missing one of
+    // them is not a shorter answer but a wrong one the reader cannot tell from
+    // a right one; so one id that names nothing refuses the call, and the
+    // refusal names every id that failed rather than the first, which is what
+    // spares the reader a correction per run.
+    let mut pages: Vec<(Option<crate::repo::Peer>, crate::store::Loaded)> = Vec::new();
+    let mut failed: Vec<CliError> = Vec::new();
+    for raw in &inv.positionals {
+        // `<id>@<peer>` reads the peer's corpus, and the page is still the
+        // reader's: its budget is this corpus's (ADR-c23bef1cc93e).
+        let (peer, prefix) = match crate::repo::reach(repo, cfg, "show", raw) {
+            Ok(crate::repo::Reach::Here(prefix)) => (None, prefix),
+            Ok(crate::repo::Reach::Peer(peer, prefix)) => (Some(*peer), prefix),
+            Err(e) if e.code == ExitCode::NotFound => {
+                failed.push(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        // Into the archive too, and the index with it: `show` answers an
+        // archived entity whole, and its entries wherever they are
+        // (ADR-467ce7e9cda1).
+        let read = peer.as_ref().map_or(&repo.ank, |p| &p.repo.ank);
+        let loaded = match Store::new(read).load_prefix_with_archive(prefix) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                let e = match &peer {
+                    Some(peer) => peer.refusal(e),
+                    None => CliError::from(e),
+                };
+                match e.code {
+                    ExitCode::NotFound => {
+                        failed.push(e);
+                        continue;
+                    }
+                    _ => return Err(e),
+                }
+            }
+        };
+        // An id given twice, or two prefixes of one entity, is printed once,
+        // at its first position.
+        let seen = pages.iter().any(|(p, l)| {
+            l.entity.id() == loaded.entity.id()
+                && p.as_ref().map(|p| &p.name) == peer.as_ref().map(|p| &p.name)
+        });
+        if !seen {
+            pages.push((peer, loaded));
+        }
+    }
+    if !failed.is_empty() {
+        return Err(refused_ids(failed));
+    }
+
+    // One reading of this corpus for every page: the index, and the claim and
+    // proof planes in one enumeration and one batch, so the git processes the
+    // call starts do not grow with the ids it names (ADR-cc65f1388a71).
+    let index = match pages.iter().any(|(p, _)| p.is_none()) {
+        true => Some(Index::open_with_archive(&repo.ank)?),
+        false => None,
+    };
+    // The human page reads the plane for detached proofs only, and an
+    // unreadable one has always left that section empty rather than failing
+    // the page; `--json` reports the claim too, and has always failed on it.
+    let plane = match ShowPlane::read(repo) {
+        Ok(plane) => plane,
+        Err(e) if inv.json() => return Err(e),
+        Err(_) => ShowPlane::default(),
+    };
+    let many = inv.positionals.len() > 1;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut elements: Vec<String> = Vec::new();
+    for (peer, loaded) in pages {
+        let page = match &peer {
+            Some(peer) => show_in(
+                inv,
+                &peer.repo,
+                Some(peer),
+                cfg,
+                loaded,
+                &Index::in_memory(&peer.repo.ank)?,
+                &plane,
+                many,
+                &mut buf,
+            )?,
+            None => show_in(
+                inv,
+                repo,
+                None,
+                cfg,
+                loaded,
+                index.as_ref().expect("opened for a local page"),
+                &plane,
+                many,
+                &mut buf,
+            )?,
+        };
+        elements.extend(page);
+    }
+    if inv.json() && many {
+        let doc = Obj::document()
+            .raw("entities", &crate::json::array(elements))
+            .finish();
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = out.write_all(&buf);
+    }
+    Ok(ExitCode::Ok)
+}
+
+/// The refusal of a call in which ids named nothing: the one refusal unchanged
+/// when one id failed, which is what a one-id call has always printed, and
+/// otherwise every message in one, each with its way out.
+fn refused_ids(mut failed: Vec<CliError>) -> CliError {
+    if failed.len() == 1 {
+        return failed.remove(0);
+    }
+    let message = failed
+        .iter()
+        .map(|e| e.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let hints: Vec<String> = failed.iter().filter_map(|e| e.hint.clone()).collect();
+    let mut err = CliError::new(
+        ExitCode::NotFound,
+        format!("{} ids name nothing: {message}", failed.len()),
+    );
+    if !hints.is_empty() {
+        err = err.with_hint(hints.join("\n  -> "));
+    }
+    err
+}
+
+/// The claim and proof planes of this corpus, read once for every page `show`
+/// prints: one enumeration of `refs/ank/*` and one batch, where a page used to
+/// spend a `rev-parse` and a `cat-file` on each of the two refs a task may carry.
+#[derive(Default)]
+struct ShowPlane {
+    refs: std::collections::HashMap<String, String>,
+    records: std::collections::HashMap<String, String>,
+}
+
+impl ShowPlane {
+    fn read(repo: &Repo) -> Result<ShowPlane> {
+        let (refs, records) = git::ank_records(
+            &repo.corpus,
+            git::Namespaces::CLAIMS | git::Namespaces::PROOF,
+        )?;
+        Ok(ShowPlane {
+            refs: refs.into_iter().map(|r| (r.name, r.object)).collect(),
+            records,
+        })
+    }
+
+    /// The record `name` points at, `None` for an absent ref; a damaged record
+    /// is the error [`claim::read`] would have returned.
+    fn record(&self, name: &str) -> Result<Option<Record>> {
+        let Some(text) = self.refs.get(name).and_then(|o| self.records.get(o)) else {
+            return Ok(None);
+        };
+        claim::parse_record(text, name).map(Some)
+    }
+
+    /// What [`claim::detached_proofs`] answers, off the batch: an absent ref and
+    /// a damaged record are both an empty list.
+    fn detached(&self, id: &EntityId) -> Vec<claim::AttestedProof> {
+        match self.record(&claim::proof_ref(id)) {
+            Ok(Some(Record::Proof(p))) => claim::one_per_fact(p.proofs),
+            _ => Vec::new(),
         }
     }
 }
 
-/// `show` over the corpus `repo`, which is a peer's when `peer` says so.
+/// One page of `show` over the corpus `repo`, which is a peer's when `peer`
+/// says so, written to `out`; with `element` the `--json` page is not written
+/// but returned, an element of the many-id document without its `contract`.
 ///
 /// **A peer is read and never written** (ADR-a1de673043b4): its index is built
 /// in memory, since opening the one on disk writes `index.db` into it, and its
 /// claim plane is not read, since claims do not cross. What the page loses is
 /// the coordination of that corpus, and that was never this reader's to know.
+#[allow(clippy::too_many_arguments)]
 fn show_in(
     inv: &Invocation,
     repo: &Repo,
     peer: Option<&crate::repo::Peer>,
     cfg: &Config,
-    prefix: &str,
+    loaded: crate::store::Loaded,
+    index: &Index,
+    plane: &ShowPlane,
+    element: bool,
     out: &mut dyn Write,
-) -> Result<ExitCode> {
+) -> Result<Option<String>> {
     let store = Store::new(&repo.ank);
-    // Into the archive too, and the index with it: `show` answers an archived
-    // entity whole, and its entries wherever they are (ADR-467ce7e9cda1).
-    let loaded = match (store.load_prefix_with_archive(prefix), peer) {
-        (Ok(loaded), _) => loaded,
-        (Err(e), Some(peer)) => return Err(peer.refusal(e)),
-        (Err(e), None) => return Err(e.into()),
-    };
     let text = serialize_entity(&loaded.entity);
-    // One index for the verb: the edges of a task and the entries of any entity
-    // are two questions to it, and opening it per question walked the corpus
-    // twice (TASK-8654f0c81393).
-    let index = match peer {
-        Some(_) => Index::in_memory(&repo.ank)?,
-        None => Index::open_with_archive(&repo.ank)?,
-    };
+    // `index` is the call's one, opened by the caller: the edges of a task and
+    // the entries of any entity are two questions to it, and opening it per
+    // question walked the corpus twice (TASK-8654f0c81393).
     // An ADR has no `blocked_by` to have two directions of, so it costs nothing.
     // Both directions of `amends`, over an ADR only (ADR-9ee76b578257).
     let mut amendments = match &loaded.entity {
-        Entity::Adr(a) => Some(amends_of(repo, &index, &store, a)?),
+        Entity::Adr(a) => Some(amends_of(repo, index, &store, a)?),
         _ => None,
     };
     let mut edges = match &loaded.entity {
-        Entity::Task(t) => Some(edges_of(repo, &index, t, peer.is_none())?),
+        Entity::Task(t) => Some(edges_of(repo, index, t, peer.is_none())?),
         // `blocked_by` is the only relation between tasks (§3), so no other
         // kind has two directions of it to show.
         _ => None,
@@ -10933,7 +11093,7 @@ fn show_in(
     // empty for the great majority of tasks — one `rev-parse` that answers
     // "absent", which is what a task with no attestation costs.
     let detached = match &loaded.entity {
-        Entity::Task(t) if peer.is_none() => claim::detached_proofs(&repo.corpus, &t.id),
+        Entity::Task(t) if peer.is_none() => plane.detached(&t.id),
         // A proof anchors a completion, and only a task completes.
         _ => Vec::new(),
     };
@@ -10958,7 +11118,7 @@ fn show_in(
         .and_then(|t| t.reanchors);
     // The entries about this entity, of whatever kind it is: an ADR carries
     // them too (ADR-25f977377fa0).
-    let mut log = crate::entries::about(&store, &index, &loaded.entity)?;
+    let mut log = crate::entries::about(&store, index, &loaded.entity)?;
     // A body still carrying its own `## Log` section has just been printed
     // above, byte for byte, as part of the entity — so those lines get no
     // second copy under it. They are exactly the ones with no identifier: an
@@ -10988,10 +11148,10 @@ fn show_in(
 
     if inv.json() {
         let held = match peer {
-            None => claim::read(&repo.corpus, loaded.entity.id())?,
+            None => plane.record(&claim::claim_ref(loaded.entity.id()))?,
             Some(_) => None,
         };
-        let state = match held.map(|h| h.record) {
+        let state = match held {
             Some(Record::Claim(c)) => Some(format!("claimed by {}", c.holder)),
             Some(Record::Completed(c)) => Some(format!(
                 "finished at {}",
@@ -11003,7 +11163,11 @@ fn show_in(
             Some(Record::Proof(_)) => Some("a proof record on the claim ref".to_string()),
             None => None,
         };
-        let mut doc = Obj::document()
+        let top = match element {
+            true => Obj::new(),
+            false => Obj::document(),
+        };
+        let mut doc = top
             .str("id", &loaded.entity.id().to_string())
             .opt_str("coordination", state.as_deref());
         // Only a task has the two directions, and a document that carried them
@@ -11043,6 +11207,9 @@ fn show_in(
             .raw("machinery", &log_json(machinery))
             .str("content", &text)
             .finish();
+        if element {
+            return Ok(Some(doc));
+        }
         let _ = writeln!(out, "{doc}");
     } else if !inv.quiet() {
         // Painted here and not above: `--json` carries the entity as data and
@@ -11096,7 +11263,7 @@ fn show_in(
             }
         }
     }
-    Ok(ExitCode::Ok)
+    Ok(None)
 }
 
 /// Does this entity still carry a `## Log` section in its body?
