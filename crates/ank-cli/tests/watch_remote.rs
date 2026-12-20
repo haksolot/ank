@@ -349,3 +349,338 @@ fn without_ank_a_cycle_runs_what_it_ran_before() {
         "{status}"
     );
 }
+
+/// What a loopback listener does with a connection: nothing at all, which is a
+/// remote that never returns, or a `401` asking for Basic credentials, which is
+/// a remote whose fetch would prompt for them (issue #875, TASK-d0f572625502).
+#[derive(Clone, Copy)]
+enum Answer {
+    Nothing,
+    Unauthorized,
+}
+
+/// A listener on `127.0.0.1` serving `Answer` from a thread of its own.
+///
+/// **Every connection it holds is closed when it is dropped, on failure too**:
+/// a git left behind by a watcher the test had to kill is reading from one of
+/// them, and the end of its stream is what ends it.
+struct Listener {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    held: std::sync::Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Listener {
+    fn start(answer: Answer) -> Listener {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::Ordering;
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (s, h) = (stop.clone(), held.clone());
+        let thread = std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                let Ok((mut conn, _)) = socket.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                let _ = conn.set_nonblocking(false);
+                match answer {
+                    Answer::Nothing => h.lock().unwrap().push(conn),
+                    Answer::Unauthorized => {
+                        let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let mut request = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match conn.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => request.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let _ = conn.write_all(
+                            b"HTTP/1.1 401 Unauthorized\r\n\
+                              WWW-Authenticate: Basic realm=\"ank\"\r\n\
+                              Content-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+            }
+        });
+        Listener {
+            port,
+            stop,
+            held,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        for conn in self.held.lock().unwrap().drain(..) {
+            let _ = conn.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// A corpus of its own at `dir`, whose `origin` is `url`, and whose identity --
+/// its root commit -- sorts before `before` when one is given.
+///
+/// The watcher walks its declaration in the order of the identities, so the
+/// corpus meant to come first is made to: root commits are written with
+/// `commit-tree` until one sorts below the other, which takes two on average.
+fn corpus(home: &Path, dir: &Path, url: &str, before: Option<&str>) -> String {
+    let git = |args: &[&str]| run("git", home, dir, args);
+    fs::create_dir_all(dir.join(".ank/entities")).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(
+        dir.join(".ank/config.yml"),
+        "schema: 1\nclaim_ttl_max: 2h\ndefault_branch: main\n",
+    )
+    .unwrap();
+    fs::write(dir.join(".gitignore"), ".ank/index.db*\n").unwrap();
+    git(&["add", "-A"]);
+    let tree = git(&["write-tree"]);
+    let mut n = 0;
+    let root = loop {
+        let root = git(&["commit-tree", tree.trim(), "-m", &format!("seed {n}")]);
+        let root = root.trim().to_string();
+        if before.is_none_or(|b| root.as_str() < b) {
+            break root;
+        }
+        n += 1;
+    };
+    git(&["update-ref", "refs/heads/main", &root]);
+    git(&["remote", "add", "origin", url]);
+    root
+}
+
+/// `ank watch --once` started, and waited for until it exits or `deadline`
+/// passes, looking every 20ms. Past the deadline the watcher is killed and the
+/// test fails: a run that never ends is the defect, and it must not outlive
+/// the test. Answers whether it succeeded, what it said, and how long it ran.
+fn watch_once_within(
+    home: &Path,
+    deadline: std::time::Duration,
+) -> (bool, String, std::time::Duration) {
+    use std::io::Read as _;
+    let mut child = spawn(ANK, home)
+        .args(["watch", "--once"])
+        .env("ANK_AGENT", SECOND)
+        .current_dir(scratch::root())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the binary must have been built");
+    let mut stderr = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if started.elapsed() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let took = started.elapsed();
+    let Some(status) = status else {
+        panic!(
+            "ank watch --once was killed, still running {}s after it started",
+            took.as_secs()
+        );
+    };
+    (status.success(), reader.join().unwrap(), took)
+}
+
+#[test]
+fn a_remote_that_never_answers_is_not_fetched_and_the_next_corpus_is_still_mirrored() {
+    let l = Layout::new("watch-remote-stalled", false);
+    let silent = Listener::start(Answer::Nothing);
+    let second = run(
+        "git",
+        &l.home,
+        &l.second,
+        &["rev-list", "--max-parents=0", "--reverse", "HEAD"],
+    );
+    let second = second.trim();
+    let stalled = l.base.join("stalled");
+    let first = corpus(
+        &l.home,
+        &stalled,
+        &format!("git://127.0.0.1:{}/never", silent.port),
+        Some(second),
+    );
+    fs::write(
+        l.home.join("ank/watch.yml"),
+        format!(
+            "schema: 1\nfetch: 1\nwatch:\n  {first}: {}\n  {second}: {}\n",
+            stalled.display(),
+            l.second.display()
+        ),
+    )
+    .unwrap();
+
+    // A ceiling far above any bound the watcher could declare, only so that
+    // the defect fails the test instead of hanging it.
+    let (ok, stderr, took) = watch_once_within(&l.home, std::time::Duration::from_secs(60));
+    drop(silent);
+    assert!(ok, "ank watch --once: {stderr}");
+    let line = stderr
+        .lines()
+        .find(|line| line.contains(&*stalled.to_string_lossy()))
+        .unwrap_or_else(|| panic!("nothing was said about the stalled corpus:\n{stderr}"));
+    assert!(line.contains("not fetched"), "{line}");
+    // The bound is read from what the watcher declares, `within <n>s`, and
+    // never typed here: the run ends within it, with as much again for
+    // everything else the run does -- the second fetch and both warmings.
+    let bound: u64 = line
+        .split("within ")
+        .nth(1)
+        .and_then(|rest| rest.split('s').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("the line declares no bound, `within <n>s`: {line}"));
+    assert!(
+        took < std::time::Duration::from_secs(bound * 2),
+        "the run took {}s against a declared bound of {bound}s",
+        took.as_secs()
+    );
+    assert_eq!(
+        l.refs("refs/ank/watch/"),
+        format!("refs/ank/watch/origin/claims/{T}\n"),
+        "the corpus after the stalled one was not mirrored:\n{stderr}"
+    );
+}
+
+/// The environment a credential helper is run with, which is the environment
+/// of the git that runs it, read back as `NAME=value` lines.
+fn helper_env(
+    home: &Path,
+    dir: &Path,
+    args: &[&str],
+    extra: &[(&str, &str)],
+    dump: &Path,
+) -> Vec<String> {
+    let _ = fs::remove_file(dump);
+    let helper = format!(
+        "!f() {{ env > '{}'; }}; f",
+        dump.to_str().unwrap().replace('\\', "/")
+    );
+    let mut c = spawn(ANK, home);
+    c.args(args)
+        .current_dir(dir)
+        .env_remove("GIT_TERMINAL_PROMPT")
+        .env_remove("GCM_INTERACTIVE")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env("GIT_CONFIG_VALUE_0", &helper)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (k, v) in extra {
+        c.env(k, v);
+    }
+    let _ = c.status().expect("the binary must have been built");
+    let text = fs::read_to_string(dump)
+        .unwrap_or_else(|e| panic!("ank {args:?} never ran the credential helper: {e}"));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    lines.sort();
+    lines
+}
+
+/// **Read from the spawned process, never from the source.** A remote answering
+/// `401` makes git run the credential helper, and the helper writes the
+/// environment it inherited from that git: once under `ank update --check`, the
+/// CLI's one read of a remote that is not the corpus's, and once under `ank
+/// watch --once`, the daemon's fetch. What the two say about prompting is the
+/// same, and it says no.
+#[test]
+fn the_daemon_gives_git_the_environment_the_cli_gives_it() {
+    let base = scratch::dir("watch-remote-env");
+    let home = base.join("home");
+    fs::create_dir_all(home.join("ank")).unwrap();
+    let asking = Listener::start(Answer::Unauthorized);
+    let url = format!("http://127.0.0.1:{}/private", asking.port);
+    let dir = base.join("corpus");
+    let identity = corpus(&home, &dir, &url, None);
+    fs::write(
+        home.join("ank/watch.yml"),
+        format!(
+            "schema: 1\nfetch: 1\nwatch:\n  {identity}: {}\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let dump = base.join("helper.env");
+
+    let cli = helper_env(
+        &home,
+        scratch::root(),
+        &["update", "--check"],
+        &[("ANK_UPDATE_REPOSITORY", &url)],
+        &dump,
+    );
+    let daemon = helper_env(
+        &home,
+        scratch::root(),
+        &["watch", "--once"],
+        &[("ANK_AGENT", SECOND)],
+        &dump,
+    );
+    drop(asking);
+
+    // What git itself sets for where it runs, and the variables this test set
+    // differently for the two verbs, are not what either verb gave git.
+    let given = |env: &[String]| -> Vec<String> {
+        env.iter()
+            .filter(|l| {
+                let name = l.split('=').next().unwrap_or("");
+                !matches!(
+                    name,
+                    "PWD" | "OLDPWD" | "SHLVL" | "_" | "ANK_UPDATE_REPOSITORY" | "ANK_AGENT"
+                ) && !name.starts_with("GIT_DIR")
+                    && name != "GIT_PREFIX"
+            })
+            .cloned()
+            .collect()
+    };
+    // Only the difference is printed: the rest is whoever runs the suite's
+    // environment, and has no business in a failure message.
+    let (daemon_given, cli_given) = (given(&daemon), given(&cli));
+    let only_daemon: Vec<&String> = daemon_given
+        .iter()
+        .filter(|l| !cli_given.contains(l))
+        .collect();
+    let only_cli: Vec<&String> = cli_given
+        .iter()
+        .filter(|l| !daemon_given.contains(l))
+        .collect();
+    assert!(
+        only_daemon.is_empty() && only_cli.is_empty(),
+        "the daemon's git and the CLI's git were given different environments: \
+         only the daemon's {only_daemon:#?}, only the CLI's {only_cli:#?}"
+    );
+    for wanted in ["GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"] {
+        assert!(
+            daemon.iter().any(|l| l == wanted),
+            "the daemon's git was not given {wanted}"
+        );
+    }
+}

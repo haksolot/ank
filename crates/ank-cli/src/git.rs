@@ -669,13 +669,25 @@ fn exclude_nested_checkouts(cwd: &Path, raw: Vec<String>) -> (Vec<String>, Vec<S
     })
 }
 
+/// The environment git runs under when ank reads a remote nobody is at a
+/// terminal for: git asks nothing on its own behalf, and neither does Git
+/// Credential Manager.
+///
+/// **The watcher's too, written twice and held equal by a test**
+/// (TASK-d0f572625502). `ank-daemon` may not link this crate, so its
+/// `fetch::NO_PROMPT` carries the same pairs, and `tests/watch_remote.rs`
+/// compares the environment both gits were given, read out of a credential
+/// helper each one ran.
+pub const NO_PROMPT: [(&str, &str); 2] =
+    [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")];
+
 /// Every tag `repository` holds, by name, peeled tags excluded (`--refs`).
 ///
 /// The one read `update` makes (ADR-64f32c74a0f9), and the only `ls-remote` in
 /// the tool that names a repository rather than `origin`: what it asks about is
 /// where releases are published, not the corpus this clone coordinates through.
-/// `GIT_TERMINAL_PROMPT=0` because a verb that asks nothing must not let git ask
-/// for credentials on its behalf; a repository that wants them is unreachable.
+/// [`NO_PROMPT`] because a verb that asks nothing must not let git ask for
+/// credentials on its behalf; a repository that wants them is unreachable.
 ///
 /// The error carries the repository and the command, so the refusal names what
 /// was asked.
@@ -685,7 +697,7 @@ pub fn tags_of(cwd: &Path, repository: &str) -> Result<Vec<String>> {
     let out = Command::new("git")
         .current_dir(cwd)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(NO_PROMPT)
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
