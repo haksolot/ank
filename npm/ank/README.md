@@ -8,10 +8,10 @@ behind one CLI any coding agent can call.
 
 The binaries travel inside the package: nothing is downloaded at install time, so
 this channel works where fetching a bare executable does not. It covers
-`linux x64`, `darwin arm64` and `win32 x64`, and on anything else the wrapper
-exits 9 rather than failing quietly. An Intel Mac is the common case, and it has
-an official route this channel does not carry, since the release builds
-`x86_64-apple-darwin` and `install.sh` knows it:
+`linux x64`, `linux arm64`, `darwin arm64` and `win32 x64`, and on anything else
+the wrapper exits 9 rather than failing quietly. An Intel Mac is the common case,
+and it has an official route this channel does not carry, since the release
+builds `x86_64-apple-darwin` and `install.sh` knows it:
 
     curl -fsSL https://raw.githubusercontent.com/haksolot/ank/main/install.sh | sh
 
@@ -40,10 +40,11 @@ same table:
       }
     }
 
-The skills an agent loads come from the binary. `ank skills` lists the six it
-carries, and `ank skills --install` writes them out of the executable and hands
-the directory to `npx skills add` for the agent you run, with nothing cloned. It
-is still a second command: installing the package places no skill for an agent.
+The skills an agent loads come from the binary. `ank skills` lists the seven it
+carries, and `ank skills --install` writes the stub that names them out of the
+executable and hands the directory to `npx skills add` for the agent you run,
+with nothing cloned. It is still a second command: installing the package places
+no skill for an agent.
 
 [The documentation](https://github.com/haksolot/ank) covers every route, along
 with the specification and the source.
