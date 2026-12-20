@@ -130,6 +130,13 @@ pub struct Address {
 /// reserves a code for exactly that, and a server that hung up on one would take
 /// the client's other work with it. The loop ends on end of input, which is what
 /// a client closing its side means, and on nothing else.
+///
+/// **Read as bytes, and decoded per line** (GitHub #877). This was
+/// `input.lines()`, whose `InvalidData` for a line that is not UTF-8 the loop
+/// took for end of input: one Latin-1 byte ended the session at exit 0 with no
+/// reply, measured through the binary. A line that is not UTF-8 is a line that
+/// will not parse, so it gets that answer. Only a read that fails, rather than
+/// a line that is wrong, still ends the loop: there is no input left to serve.
 pub fn serve(address: &Address, input: &mut dyn BufRead, out: &mut dyn Write) {
     // Built once and per session, because what it resolves is per session: the
     // reader's declarations and the startup corpus's own name do not change
@@ -137,12 +144,22 @@ pub fn serve(address: &Address, input: &mut dyn BufRead, out: &mut dyn Write) {
     // question of the same file for every message a client sends. It resolves
     // nothing until a call names a corpus.
     let reach = corpora::Reach::new(address);
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
+    // Read once, like the reach: the bound a session states in its handshake
+    // is the bound it holds every call to.
+    let bound = call::Bound::from_env();
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match input.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
-        if let Some(reply) = handle(&line, &reach) {
+        let reply = match std::str::from_utf8(&bytes) {
+            Ok(line) if line.trim().is_empty() => continue,
+            Ok(line) => handle(line.trim_end_matches(['\n', '\r']), &reach, bound),
+            Err(e) => Some(error(None, -32700, &format!("parse error: not UTF-8: {e}"))),
+        };
+        if let Some(reply) = reply {
             let _ = writeln!(out, "{reply}");
             let _ = out.flush();
         }
@@ -170,7 +187,7 @@ pub fn serve(address: &Address, input: &mut dyn BufRead, out: &mut dyn Write) {
 /// this change means a line that is not JSON at all rather than a JSON document
 /// this reader happened not to accept. The client is told which of its requests
 /// failed by the fact that one did, and there is nothing else honest to say.
-fn handle(line: &str, reach: &corpora::Reach) -> Option<String> {
+fn handle(line: &str, reach: &corpora::Reach, bound: call::Bound) -> Option<String> {
     let request: serde_json::Value = match serde_json::from_str(line) {
         Ok(value) => value,
         // Unparseable and therefore unattributable: no id to answer against, so
@@ -211,16 +228,23 @@ fn handle(line: &str, reach: &corpora::Reach) -> Option<String> {
                 )
                 .str(
                     "instructions",
-                    "Every verb the ank CLI dispatches is a tool here, generated \
-                     from one table. Start with ank_context: it answers what binds \
-                     this perimeter and what is claimable. Every tool takes an \
-                     optional corpus argument, the root commit ank status --json \
-                     prints under \"corpus\": absent, a call goes to the corpus this \
-                     server was addressed with at startup; given, it goes to that \
-                     corpus alone, and only corpora the reader declared can be \
-                     named. Each corpus is addressed on its own and none is merged \
-                     with another: a claim is taken in one repository, by the refs \
-                     of that repository.",
+                    &format!(
+                        "Every verb the ank CLI dispatches is a tool here, generated \
+                         from one table. Start with ank_context: it answers what binds \
+                         this perimeter and what is claimable. Every tool takes an \
+                         optional corpus argument, the root commit ank status --json \
+                         prints under \"corpus\": absent, a call goes to the corpus this \
+                         server was addressed with at startup; given, it goes to that \
+                         corpus alone, and only corpora the reader declared can be \
+                         named. Each corpus is addressed on its own and none is merged \
+                         with another: a claim is taken in one repository, by the refs \
+                         of that repository. A call that runs longer than {}, the bound \
+                         this session states ({}), is ended with every process it \
+                         started and refused with exit code 4, and the session answers \
+                         the next call.",
+                        bound.words(),
+                        ank_contract::env::ANK_MCP_CALL_SECONDS,
+                    ),
                 )
                 .finish(),
         )),
@@ -229,7 +253,7 @@ fn handle(line: &str, reach: &corpora::Reach) -> Option<String> {
             id_json,
             &Obj::new().raw("tools", &tools::list()).finish(),
         )),
-        "tools/call" => Some(call_tool(id_json, request.get("params"), reach)),
+        "tools/call" => Some(call_tool(id_json, request.get("params"), reach, bound)),
         other => Some(error(id_json, -32601, &format!("no such method '{other}'"))),
     }
 }
@@ -247,6 +271,7 @@ fn call_tool(
     id: Option<String>,
     params: Option<&serde_json::Value>,
     reach: &corpora::Reach,
+    bound: call::Bound,
 ) -> String {
     let params = match params {
         Some(p) => p,
@@ -320,7 +345,7 @@ fn call_tool(
         Err(refusal) => return result(id, &refusal.outcome().to_result()),
     };
 
-    match call::run(spec, reach.address(), &corpus, &args) {
+    match call::run_within(spec, reach.address(), &corpus, &args, bound) {
         Ok(outcome) => result(id, &outcome.to_result()),
         // The binary itself could not be run. That is the environment and not the
         // corpus, and §4 keeps the two apart on purpose.

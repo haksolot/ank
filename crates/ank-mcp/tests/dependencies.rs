@@ -181,17 +181,50 @@ fn the_sources_reach_for_nothing_but_the_binary() {
                  (ADR-fd98f4bc6dea)"
             );
         }
-        // One process is spawned by this crate and it is the CLI, addressed by
-        // the path the dispatch resolved. A second `Command::new` is a second
-        // road out.
-        let spawns = text.matches("Command::new").count();
-        let allowed = text.matches("Command::new(&address.exe)").count();
+        // One process is spawned by this crate to run a verb, and it is the
+        // CLI, addressed by the path the dispatch resolved. A second
+        // `Command::new` is a second road out.
+        //
+        // **One exception, by name and by place** (TASK-180d4fba4cc5): the
+        // system's own `kill` and `taskkill`, inside `call.rs`'s `end_tree`,
+        // which ends the tree of a call that outran the session's bound. That
+        // is not a second dispatch path -- it runs no verb, reads no corpus,
+        // and only after the one spawn of the binary has already happened --
+        // so ADR-fd98f4bc6dea's "the verb spawns ank per call" still holds for
+        // every verb. Anywhere else, or any other program, is still refused.
+        let (rest, ended) = match file.ends_with("call.rs") {
+            true => end_tree_of(&text),
+            false => (text.clone(), String::new()),
+        };
+        assert_eq!(
+            ended.matches("Command::new").count(),
+            ended.matches("Command::new(\"kill\")").count()
+                + ended.matches("Command::new(\"taskkill\")").count(),
+            "end_tree spawns something other than kill or taskkill"
+        );
+        let spawns = rest.matches("Command::new").count();
+        let allowed = rest.matches("Command::new(&address.exe)").count();
         assert_eq!(
             spawns, allowed,
             "{file} spawns something other than the binary: {spawns} call(s), \
              {allowed} of them the binary"
         );
     }
+}
+
+/// `call.rs` split into everything but `fn end_tree`, and that function's own
+/// text, from its signature to the brace that closes it at column zero.
+fn end_tree_of(text: &str) -> (String, String) {
+    let Some(start) = text.find("fn end_tree(") else {
+        return (text.to_string(), String::new());
+    };
+    let end = text[start..]
+        .find("\n}")
+        .map_or(text.len(), |at| start + at + 2);
+    (
+        format!("{}{}", &text[..start], &text[end..]),
+        text[start..end].to_string(),
+    )
 }
 
 /// A source with its comments removed.
