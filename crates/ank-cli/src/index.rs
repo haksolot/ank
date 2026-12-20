@@ -2100,16 +2100,17 @@ impl Index {
     /// form compares as text the way its instant compares in time, except
     /// where `parse_utc` carries an out-of-range field over: a day past the
     /// month's end (at most three days, the 31st of a February) or a 60th
-    /// second. So a canonical value is a candidate when it is after `now` as
-    /// text, or when it carries one of those fields and is within four days of
-    /// `now`; anything not canonical is always one. What comes back is a
+    /// second. So a canonical value, to the second or to the minute, is a
+    /// candidate when it is after `now` as text, or when it carries one of
+    /// those fields and is within four days of `now`; anything else is always
+    /// one. What comes back is a
     /// handful of rows where the pass read every hot row (TASK-46cab6290288).
     pub fn any_created_after(&self, now: i64) -> Result<bool> {
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT created FROM entities WHERE {} AND (\
-                 created NOT GLOB ?1 OR created > ?2 OR \
+                 NOT (created GLOB ?1 OR created GLOB ?4) OR created > ?2 OR \
                  (created > ?3 AND (substr(created, 9, 2) > '28' OR substr(created, 18, 2) > '59')))",
                 self.visible()
             ))
@@ -2119,7 +2120,8 @@ impl Index {
                 params![
                     CANONICAL_INSTANT,
                     crate::claim::format_utc(now),
-                    crate::claim::format_utc(now - 4 * 86_400)
+                    crate::claim::format_utc(now - 4 * 86_400),
+                    MINUTE_INSTANT
                 ],
                 |r| r.get::<_, String>(0),
             )
@@ -2496,6 +2498,12 @@ fn in_list(n: usize) -> String {
 /// `YYYY-MM-DDThh:mm:ssZ`, as a `GLOB` pattern.
 const CANONICAL_INSTANT: &str =
     "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z";
+
+/// The same to the minute, `YYYY-MM-DDThh:mmZ`, the form of the oldest log
+/// entries. Against a canonical instant it compares as text the way it does in
+/// time, except at the same minute, where `Z` sorts after `:` and the text
+/// says later: a candidate too many, never one too few.
+const MINUTE_INSTANT: &str = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z";
 
 /// Turns what someone typed into an FTS5 MATCH expression, or `None` when there
 /// is nothing left to search for.
@@ -3224,6 +3232,9 @@ mod tests {
             // Not in canonical form, read all the same.
             ("2026-12-21T00:00Z", "2026-12-20T12:00:00Z", true),
             ("2026-12-19T00:00Z", "2026-12-20T12:00:00Z", false),
+            ("2026-12-20T12:00Z", "2026-12-20T12:00:00Z", false),
+            ("2026-12-20T12:01Z", "2026-12-20T12:00:59Z", true),
+            ("2026-02-31T00:00Z", "2026-03-01T12:00:00Z", true),
             ("12026-01-01T00:00:00Z", "2026-12-20T12:00:00Z", true),
             // Unreadable, so never dated after anything.
             ("2026-13-01T00:00:00Z", "2026-12-20T12:00:00Z", false),
