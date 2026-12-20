@@ -30,8 +30,11 @@
 use crate::Address;
 use ank_contract::json::Obj;
 use ank_contract::{CommandSpec, ExitCode};
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// What one call produced.
 pub struct Outcome {
@@ -143,6 +146,84 @@ pub struct Arguments {
     pub flags: Vec<(String, Vec<String>)>,
 }
 
+/// How long one call may run, and the sentence that states it.
+///
+/// **A session states its bound, and every call is held to it** (GitHub #877).
+/// A call is a child process, and a session handles one message at a time, so a
+/// child that never ends -- `watch` without `--once`, `edit` under an `EDITOR`
+/// that waits for a window nobody will close -- used to be a session that never
+/// answered again. Withholding those verbs was the issue's proposal and is what
+/// ADR-fd98f4bc6dea forbids: the surface exposes every verb or none. So nothing
+/// is withheld and everything is bounded.
+///
+/// **Long by default, because `done` is a call.** It runs the verifiers a task
+/// declares, and this repository declares one with a twenty-minute timeout, so
+/// a bound shorter than an hour would refuse a legitimate close.
+/// `ANK_MCP_CALL_SECONDS` moves it, read once per session; a value that is not
+/// a whole number of seconds above zero leaves the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound(pub u64);
+
+impl Bound {
+    pub const DEFAULT: Bound = Bound(3600);
+
+    /// The bound this process runs under, from its environment.
+    pub fn from_env() -> Bound {
+        Bound::parse(
+            std::env::var(ank_contract::env::ANK_MCP_CALL_SECONDS)
+                .ok()
+                .as_deref(),
+        )
+    }
+
+    pub fn parse(value: Option<&str>) -> Bound {
+        match value.and_then(|v| v.trim().parse::<u64>().ok()) {
+            Some(n) if n > 0 => Bound(n),
+            _ => Bound::DEFAULT,
+        }
+    }
+
+    /// `3600 seconds`, `1 second`: the words the handshake and the refusal
+    /// share, so a client can match one against the other.
+    pub fn words(&self) -> String {
+        match self.0 {
+            1 => "1 second".to_string(),
+            n => format!("{n} seconds"),
+        }
+    }
+
+    fn duration(&self) -> Duration {
+        Duration::from_secs(self.0)
+    }
+
+    /// The refusal a call that outran the bound is answered with.
+    ///
+    /// **Code 4, the call is not to be had** rather than 9: the environment is
+    /// not broken and nothing needs repairing, the call simply cannot be served
+    /// through this session. The message names the verb and the bound, and the
+    /// hint names the two roads that do serve it.
+    fn refusal(&self, verb: &str) -> Outcome {
+        Outcome {
+            code: ExitCode::Unavailable.code(),
+            stdout: String::new(),
+            stderr: ank_contract::json::refusal(
+                ExitCode::Unavailable,
+                &format!(
+                    "ank {verb} did not answer within {}, the bound this session states, so it \
+                     was ended with every process it started",
+                    self.words()
+                ),
+                &[format!(
+                    "run ank {verb} from a shell, where no session bounds it, or start the \
+                     server with {} above the longest call it must serve",
+                    ank_contract::env::ANK_MCP_CALL_SECONDS
+                )],
+                None,
+            ),
+        }
+    }
+}
+
 /// Runs the verb in one corpus and returns what the process said.
 ///
 /// The identity is the server's and is typed (§3, ADR-3877d2b7c0f5). One stdio
@@ -163,22 +244,123 @@ pub struct Arguments {
 /// The working directory moves with the corpus. A relative path in an argument
 /// is resolved by the process that receives it, so a call addressed to one
 /// corpus and run from another would resolve `crates/**` against the wrong tree.
+///
+/// **Held to the session's bound** ([`Bound`]). The child is waited on by a
+/// thread of its own and its two streams are drained by two more, so the wait
+/// can end on the clock and a full pipe can never stall the child. Past the
+/// bound the child is ended **with its whole tree**, not alone: `edit` runs its
+/// editor through `sh`, and killing `ank` alone would leave the editor holding
+/// the session's pipes and a window open on nothing.
 pub fn run(
     spec: &CommandSpec,
     address: &Address,
     corpus: &Path,
     args: &Arguments,
 ) -> std::io::Result<Outcome> {
-    let out = Command::new(&address.exe)
-        .args(argv(spec, corpus, args))
+    run_within(spec, address, corpus, args, Bound::from_env())
+}
+
+/// [`run`], under a bound the caller already holds: the session's, read once
+/// and stated in its handshake, so the bound a client was told is the bound
+/// its calls meet.
+pub fn run_within(
+    spec: &CommandSpec,
+    address: &Address,
+    corpus: &Path,
+    args: &Arguments,
+    bound: Bound,
+) -> std::io::Result<Outcome> {
+    let mut cmd = Command::new(&address.exe);
+    cmd.args(argv(spec, corpus, args))
         .env(ank_contract::env::ANK_AGENT, identity(&address.version))
         .current_dir(corpus)
-        .output()?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A group of its own on Unix, which is what lets the tree be ended in one
+    // signal: everything the child starts joins it unless it leaves on purpose.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let (tx, waited) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+
+    let status = match waited.recv_timeout(bound.duration()) {
+        Ok(status) => status?,
+        Err(_) => {
+            end_tree(pid);
+            // Reaped, so no zombie outlives the call; bounded anyway, because
+            // a process that escaped the group must not hang the session the
+            // bound exists to protect.
+            let _ = waited.recv_timeout(GRACE);
+            return Ok(bound.refusal(spec.name));
+        }
+    };
     Ok(Outcome {
-        code: out.status.code().unwrap_or(1),
-        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+        code: status.code().unwrap_or(1),
+        stdout: stdout.recv_timeout(GRACE).unwrap_or_default(),
+        stderr: stderr.recv_timeout(GRACE).unwrap_or_default(),
     })
+}
+
+/// How long the streams of a child that ended are waited for. They close the
+/// moment the last holder exits, so this is only ever reached by a descendant
+/// that left the group and kept a pipe; its bytes are then not the answer.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// A stream read to its end on a thread of its own.
+fn drain<R: Read + Send + 'static>(stream: Option<R>) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stream) = stream {
+            let _ = stream.read_to_end(&mut bytes);
+        }
+        let _ = tx.send(String::from_utf8_lossy(&bytes).to_string());
+    });
+    rx
+}
+
+/// Ends a process and everything it started, given only its pid.
+///
+/// **Self-contained on purpose**: it reads nothing of a call or a session, so
+/// whatever else has to end a tree -- `done`'s verifiers are the next
+/// (TASK-35b2c8095410) -- can take it whole. Its one precondition is how the
+/// process was spawned: on Unix it must lead its own process group
+/// (`CommandExt::process_group(0)`), because the negative pid is what names
+/// the tree; `taskkill /T` walks the tree by parentage and needs nothing.
+///
+/// **Through the system's own tool, and not a foreign call.** No decision here
+/// bars one; what this avoids is spending a dependency (`libc` or a wrapper)
+/// on a path taken only by a call that already outran its bound, when `kill`
+/// and `taskkill` are on every machine this binary runs on. The cost is one
+/// process, on that path alone. `crates/ank-mcp/tests/dependencies.rs` allows
+/// exactly these two spawns, by name, in this function and nowhere else: ending
+/// a tree runs no verb, so it is not the second dispatch path ADR-fd98f4bc6dea
+/// forbids.
+fn end_tree(pid: u32) {
+    let mut cmd = match cfg!(windows) {
+        true => {
+            let mut c = Command::new("taskkill");
+            c.args(["/T", "/F", "/PID", &pid.to_string()]);
+            c
+        }
+        false => {
+            let mut c = Command::new("kill");
+            c.args(["-KILL", "--", &format!("-{pid}")]);
+            c
+        }
+    };
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// The typed identity this process writes under.
