@@ -66,6 +66,17 @@ jobs:
     name: build / ${{ matrix.os }}
     needs: version
     runs-on: ${{ matrix.os }}
+    # The two the attestation below needs, and granted here alone: the
+    # provenance is made in the job that builds the files, so the run it names
+    # is the one that compiled and packaged them, with no hand-off through an
+    # artifact in between. `id-token: write` mints the OIDC token Sigstore
+    # signs against and `attestations: write` stores the result; neither can
+    # write to the repository, and `contents: write` stays on `publish` alone
+    # (ADR-24e306277bd4).
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       # A missing platform is the information we came for. Without fail-fast,
       # a tag that breaks macOS still tells us Linux and Windows are fine.
@@ -318,6 +329,44 @@ jobs:
           }
           echo "  and nothing else beside README.md, LICENSE and SKILL.md"
 
+      # Build provenance for the archive and its `.sha256`, which is what the
+      # `.sha256` alone is not: whoever can replace an asset on the release
+      # page can replace its hash too, and cannot forge an attestation GitHub
+      # signs for this workflow run. `gh attestation verify <archive> --repo
+      # haksolot/ank` then says which run built a file, and install.sh and
+      # install.ps1 ask it when gh is there (ADR-87138375d899).
+      #
+      # On a dispatch too, so the rehearsal attests the files it built and the
+      # step below checks the result before a tag needs it; an attestation of a
+      # dispatch archive is true of that file and names the branch it came from.
+      # The subjects are the files `publish` uploads, the same three globs.
+      - name: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+
+      # Read back the way the installers read it, pinned to this repository and
+      # this workflow, so a rehearsal turns red on an attestation nobody could
+      # verify. Two files per row: the archive and its checksum.
+      - name: the archive and its checksum verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          count=0
+          for file in dist/*.tar.gz dist/*.zip dist/*.sha256; do
+            [ -f "$file" ] || continue
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+            count=$((count + 1))
+          done
+          echo "$count files carry verified build provenance"
+          test "$count" -eq 2
+
       # The loose binary travels beside the archives, for the npm packages
       # below: extracting a .zip would need `unzip`, which the Windows runner's
       # bash does not have, and building a second time to avoid that would be
@@ -336,57 +385,6 @@ jobs:
             dist/*/ank
             dist/*/ank.exe
           if-no-files-found: error
-
-  # Build provenance for every archive, which is what the `.sha256` beside it is
-  # not: whoever can replace an asset on the release page can replace its hash
-  # too, and cannot forge an attestation GitHub signs for this workflow run.
-  # `gh attestation verify <archive> --repo haksolot/ank` then says which run
-  # built a file, and install.sh and install.ps1 ask it when gh is there.
-  #
-  # A job of its own, holding `id-token: write` and `attestations: write` and
-  # nothing more: `build` runs code from the tree on five machines and stays
-  # read-only, and `contents: write` stays on `publish` alone
-  # (ADR-24e306277bd4). On a dispatch too, so the rehearsal attests the files
-  # it built and the step that checks the result runs before a tag needs it;
-  # an attestation of a dispatch archive is true of that file and names the
-  # branch it came from.
-  attest:
-    name: attest
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-
-      # Read back the way the installers read it, pinned to this repository and
-      # this workflow, so a rehearsal turns red on an attestation nobody could
-      # verify rather than a tag discovering it.
-      - name: every archive verifies
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          count=0
-          for archive in dist/*.tar.gz dist/*.zip; do
-            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
-            count=$((count + 1))
-          done
-          echo "$count archives carry verified build provenance"
-          test "$count" -eq 5
 
   # The Homebrew formula and the Scoop manifest this repository carries
   # (ADR-87138375d899), derived from the archives and the .sha256 files the
@@ -793,11 +791,12 @@ jobs:
     # channel and npm is a convenience on top of it, so a broken wrapper costs
     # the npm packages and not the release. The reverse would hold the binaries
     # hostage to a JavaScript shim.
-    # And after `attest`: a release whose archives carry no provenance would be
-    # one the installers' --require-provenance refuses whole.
+    # `build` attests every file it uploads before the artifact exists, so a
+    # release whose archives carry no provenance, one the installers'
+    # --require-provenance would refuse whole, cannot reach this job.
     # And after `manifests`, whose derivation this job pushes once the
     # archives it names are on the release page.
-    needs: [build, attest, manifests]
+    needs: [build, manifests]
     # And only for a tag. A dispatch run builds and stops there.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest

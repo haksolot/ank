@@ -5,7 +5,7 @@ slug: every-release-asset-carries-a-build-provenance-a
 title: Every release asset carries a build-provenance attestation, and the install page says how to verify it
 created: 2026-12-20T16:49:03Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - .github/workflows/release.yml
   - docs/install.md
@@ -17,7 +17,7 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 schema: 4
-version: 2
+version: 3
 ---
 
 Implements ADR-87138375d899 (proposed): land it after Sean ratifies. Turning immutable releases on is Sean's act in the repository settings, not this task's.
