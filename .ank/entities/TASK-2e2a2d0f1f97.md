@@ -5,7 +5,7 @@ slug: what-a-read-verb-costs-per-hot-entity-file-split
 title: What a read verb costs per hot entity file, split by phase and counted by a committed script, at four corpus sizes
 created: 2026-12-06T11:52:22Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - bench/index-cost/**
 blocked_by: []
@@ -14,7 +14,7 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 schema: 4
-version: 1
+version: 2
 ---
 
 The corpus grows and every verb slows with it; this is the measurement the optimisation is planned from, and nothing is changed before it.
