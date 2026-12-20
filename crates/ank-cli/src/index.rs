@@ -59,7 +59,14 @@ use std::path::{Path, PathBuf};
 /// Moved to 16 by `edges`, the links an author wrote, read by `recall` to
 /// follow a succession and to list the neighbours of its cards
 /// (TASK-8f92c1fc9a86).
-pub const SCHEMA_VERSION: u32 = 16;
+///
+/// Moved to 17 by `files.schema`, the entity schema each file declares, read
+/// by the refresh from the bytes it already takes in, so the warning about a
+/// corpus ahead of this build is a question asked of the index and no longer a
+/// read of every hot file at startup (TASK-af4c904627be). A 16 has no such
+/// column, and a row it holds for a file it could not parse says nothing about
+/// why, so nothing in it could be migrated.
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// The index of this build's schema, and the only one it opens
 /// (ADR-3db9735a7036).
@@ -75,6 +82,61 @@ pub const SCHEMA_VERSION: u32 = 16;
 /// `carried_digests` when this one is created.
 pub fn db_file() -> String {
     format!("{DB_PREFIX}.{SCHEMA_VERSION}")
+}
+
+/// The schema-ahead answer a verb owes its reader, and who to hand it to
+/// (TASK-af4c904627be).
+struct Owed {
+    ank: PathBuf,
+    tell: Box<dyn FnOnce(Option<crate::repo::SchemaAhead>) + Send>,
+}
+
+static OWED: std::sync::Mutex<Option<Owed>> = std::sync::Mutex::new(None);
+
+/// Asks for the schema-ahead answer of the corpus at `ank`, handed to `tell`
+/// once, by the first refresh of that corpus's index in this process.
+///
+/// **Answered where the index already is, and not at startup.** Startup used to
+/// read the head of every hot file for it before any verb ran, which was the
+/// whole of a read verb's cost per hot file (TASK-2e2a2d0f1f97). Every verb
+/// that reads the corpus opens its index, and the refresh that opening runs is
+/// what knows the schema of every file, so the answer is a query there; a verb
+/// that never opens it is answered by [`settle_schema_ahead`] when it ends.
+///
+/// Keyed on the `.ank/` directory, so an index a verb opens on a peer's corpus
+/// never answers for this one.
+pub fn owe_schema_ahead(
+    ank: &Path,
+    tell: Box<dyn FnOnce(Option<crate::repo::SchemaAhead>) + Send>,
+) {
+    if let Ok(mut slot) = OWED.lock() {
+        *slot = Some(Owed {
+            ank: ank.to_path_buf(),
+            tell,
+        });
+    }
+}
+
+/// Settles an answer [`owe_schema_ahead`] asked for that no refresh gave,
+/// because the verb never opened the corpus's index or failed before it did:
+/// the index is opened for it now, and the walk answers if it cannot be.
+pub fn settle_schema_ahead(ank: &Path) {
+    let owes = |ank: &Path| {
+        OWED.lock()
+            .map(|slot| slot.as_ref().is_some_and(|o| o.ank == ank))
+            .unwrap_or(false)
+    };
+    if !owes(ank) {
+        return;
+    }
+    let _ = Index::open(ank);
+    if !owes(ank) {
+        return;
+    }
+    let owed = OWED.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(owed) = owed {
+        (owed.tell)(crate::repo::schema_ahead_walked(ank));
+    }
 }
 
 /// What every index file's name starts with, of whatever schema, and what
@@ -211,12 +273,14 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 );
 CREATE TABLE files (
-    path  TEXT PRIMARY KEY,
-    hash  TEXT NOT NULL,
-    mtime INTEGER,
-    size  INTEGER,
-    inode INTEGER
+    path   TEXT PRIMARY KEY,
+    hash   TEXT NOT NULL,
+    mtime  INTEGER,
+    size   INTEGER,
+    inode  INTEGER,
+    schema INTEGER
 );
+CREATE INDEX files_by_schema ON files (schema);
 CREATE TABLE entities (
     rid        INTEGER PRIMARY KEY,
     id         TEXT NOT NULL UNIQUE,
@@ -693,12 +757,15 @@ pub struct Refreshed {
 /// with nothing to write must be able to say so without opening a transaction at
 /// all (TASK-4111dfae8a87).
 enum Write {
-    /// The file parsed and carries the id its name does: index it under `hash`.
-    Index(String, String, Stat, Box<Entity>),
+    /// The file parsed and carries the id its name does: index it under `hash`,
+    /// with the schema its frontmatter declares.
+    Index(String, String, Stat, Option<u32>, Box<Entity>),
     /// A file that is an entity by name and did not parse as one, or parsed
     /// under another id. Its hash is recorded so the failure costs one parse
-    /// rather than one per command.
-    Unreadable(String, String, Stat),
+    /// rather than one per command, and the schema it declares with it: a file
+    /// one schema ahead of this build is the commonest reason for this row,
+    /// and the one a reader has to be told about (TASK-af4c904627be).
+    Unreadable(String, String, Stat, Option<u32>),
     /// A file whose content the index already holds under a stat that moved:
     /// only the stat is written, so the next open can trust it.
     Restat(String, Stat),
@@ -717,7 +784,7 @@ impl Write {
             // Content and stat both, because a matching hash under a stat that
             // moved still owes the row a restat, and dropping the write here
             // would leave the file hashed again on every open.
-            Write::Index(rel, hash, stat, _) | Write::Unreadable(rel, hash, stat) => now
+            Write::Index(rel, hash, stat, ..) | Write::Unreadable(rel, hash, stat, _) => now
                 .get(rel)
                 .is_some_and(|k| &k.hash == hash && &k.stat == stat),
             Write::Restat(rel, stat) => now.get(rel).is_some_and(|k| &k.stat == stat),
@@ -1141,7 +1208,59 @@ impl Index {
                 );
             }
         }
+        self.settle_owed();
         Ok(done)
+    }
+
+    /// Whether a hot entity file of this corpus declares a schema this build
+    /// does not read, answered from the rows (TASK-af4c904627be).
+    ///
+    /// Right after a refresh and only then: the refresh is what takes in every
+    /// file whose bytes changed since the last one, a file it cannot parse
+    /// included, and writes the schema it declares with its hash. So a file
+    /// written after the last refresh is answered for, and one the stat vouches
+    /// for is answered by the row it already has, without being read.
+    ///
+    /// The archive's rows are not counted: the warning has always been about
+    /// the hot corpus, which is what the walk it replaces listed.
+    pub fn schema_ahead(&self) -> Result<Option<crate::repo::SchemaAhead>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, schema FROM files WHERE schema > ?1")
+            .map_err(|e| self.err(e))?;
+        let rows = stmt
+            .query_map(params![ank_core::SCHEMA_VERSION], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
+            })
+            .map_err(|e| self.err(e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| self.err(e))?;
+        Ok(crate::repo::SchemaAhead::of(
+            rows.into_iter()
+                .filter(|(rel, _)| !is_archived(rel))
+                .map(|(_, schema)| schema),
+        ))
+    }
+
+    /// Hands the answer owed to the corpus this index is of, if one is owed,
+    /// once (see [`owe_schema_ahead`]).
+    fn settle_owed(&self) {
+        let owed = {
+            let Ok(mut slot) = OWED.lock() else {
+                return;
+            };
+            match slot.as_ref() {
+                Some(o) if o.ank == self.ank => slot.take(),
+                _ => None,
+            }
+        };
+        let Some(owed) = owed else {
+            return;
+        };
+        let ahead = self
+            .schema_ahead()
+            .unwrap_or_else(|_| crate::repo::schema_ahead_walked(&self.ank));
+        (owed.tell)(ahead);
     }
 
     fn refresh_counted(&mut self) -> Result<Refreshed> {
@@ -1214,12 +1333,14 @@ impl Index {
                 done.unchanged += 1;
                 continue;
             };
+            let declared = crate::repo::declared_schema_in(text);
             match parse_entity(text) {
                 Ok(entity) if entity.id() == &file.id => {
                     writes.push(Write::Index(
                         rel.clone(),
                         file.hash.clone(),
                         file.stat,
+                        declared,
                         Box::new(entity),
                     ));
                 }
@@ -1227,7 +1348,12 @@ impl Index {
                 // did not parse at all. The hash is still recorded, so the
                 // failure costs one parse and not one per command; `check`
                 // reports it, the index only declines to hold it.
-                _ => writes.push(Write::Unreadable(rel.clone(), file.hash.clone(), file.stat)),
+                _ => writes.push(Write::Unreadable(
+                    rel.clone(),
+                    file.hash.clone(),
+                    file.stat,
+                    declared,
+                )),
             }
         }
         for rel in known.keys() {
@@ -1314,8 +1440,9 @@ impl Index {
         let mut w = Writer { tx, steps: 0 };
         for write in &writes {
             match write {
-                Write::Index(rel, hash, stat, entity) => {
-                    upsert(&mut w, rel, hash, stat, entity).map_err(|e| db_error(e, &self.ank))?;
+                Write::Index(rel, hash, stat, declared, entity) => {
+                    upsert(&mut w, rel, hash, stat, *declared, entity)
+                        .map_err(|e| db_error(e, &self.ank))?;
                     // Indexed under the digest it was carried with, which is
                     // now the row's: the carried one has nothing left to say.
                     if carried.contains_key(rel) {
@@ -1324,9 +1451,10 @@ impl Index {
                     }
                     done.indexed += 1;
                 }
-                Write::Unreadable(rel, hash, stat) => {
+                Write::Unreadable(rel, hash, stat, declared) => {
                     forget(&mut w, rel).map_err(|e| db_error(e, &self.ank))?;
-                    remember(&mut w, rel, hash, stat).map_err(|e| db_error(e, &self.ank))?;
+                    remember(&mut w, rel, hash, stat, *declared)
+                        .map_err(|e| db_error(e, &self.ank))?;
                     done.unreadable += 1;
                 }
                 Write::Restat(rel, stat) => {
@@ -2454,12 +2582,25 @@ fn steps_of(stmt: &rusqlite::Statement) -> u64 {
     stmt.get_status(rusqlite::StatementStatus::VmStep).max(0) as u64
 }
 
-fn remember(w: &mut Writer, rel: &str, hash: &str, stat: &Stat) -> rusqlite::Result<()> {
+/// The file row: its content hash, the stat that may vouch for it, and the
+/// entity schema its frontmatter declares, `NULL` where it declares none.
+///
+/// The schema is written with the hash and only with it, because it is a
+/// property of the same bytes: a restat keeps both, and a file whose content
+/// moved has both written again (TASK-af4c904627be).
+fn remember(
+    w: &mut Writer,
+    rel: &str,
+    hash: &str,
+    stat: &Stat,
+    schema: Option<u32>,
+) -> rusqlite::Result<()> {
     w.run(
-        "INSERT INTO files (path, hash, mtime, size, inode) VALUES (?1, ?2, ?3, ?4, ?5) \
+        "INSERT INTO files (path, hash, mtime, size, inode, schema) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT(path) DO UPDATE SET hash = excluded.hash, mtime = excluded.mtime, \
-           size = excluded.size, inode = excluded.inode",
-        params![rel, hash, stat.mtime, stat.size, stat.inode],
+           size = excluded.size, inode = excluded.inode, schema = excluded.schema",
+        params![rel, hash, stat.mtime, stat.size, stat.inode, schema],
     )
 }
 
@@ -2492,6 +2633,7 @@ fn upsert(
     rel: &str,
     hash: &str,
     stat: &Stat,
+    schema: Option<u32>,
     entity: &Entity,
 ) -> rusqlite::Result<()> {
     // `slug` and `criteria` exist only to be searched: they are what a scan
@@ -2651,7 +2793,7 @@ fn upsert(
             params![id, kind, target],
         )?;
     }
-    remember(w, rel, hash, stat)
+    remember(w, rel, hash, stat, schema)
 }
 
 /// The links an entity's author wrote, as `(kind, target)`: its relation

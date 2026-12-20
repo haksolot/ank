@@ -82,7 +82,7 @@ identity](claims.md#one-identity-per-session). `ank mcp` writes under
 ## `ANK_UPDATE_REPOSITORY`
 
 Where releases are read from. `ank update` is the only verb that reads it,
-because it is the only verb that asks the network anything (ADR-64f32c74a0f9).
+because it is the only verb that asks the network anything (ADR-35a57bfe4cde).
 It replaces `https://github.com/haksolot/ank` in the `git ls-remote --tags
 --refs` the check makes, so a mirror, an internal clone or a fixture all serve.
 Against a bare clone tagged `v0.9.0` and `v0.7.0`:

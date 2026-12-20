@@ -2,7 +2,7 @@ name: install
 
 # install.sh and install.ps1 are the two channels that run arbitrary code off
 # the network on the caller's machine -- one for Linux and macOS, one for
-# Windows (ADR-221aa5da440a). So each is tested on the platforms it claims to
+# Windows (ADR-87138375d899). So each is tested on the platforms it claims to
 # install, and the two things neither may ever do -- unpack an archive whose
 # hash does not match, and end in silence on a platform it has no archive for --
 # are asserted rather than assumed.

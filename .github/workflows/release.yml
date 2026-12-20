@@ -786,7 +786,7 @@ jobs:
       # here because a release created under the default token starts no
       # workflow run, and four publish workflows triggered on
       # `release: published` would never have fired. Those channels are gone
-      # (ADR-221aa5da440a): the release page is the last product of this
+      # (ADR-87138375d899): the release page is the last product of this
       # pipeline, nothing downstream waits on the event, and the reason for a
       # credential outside the run went with them.
       - name: publish
