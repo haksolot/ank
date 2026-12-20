@@ -60,7 +60,8 @@ pub struct Outcome {
 pub const TAIL_LINES: usize = 20;
 
 /// Where the output of `task`'s verifier `name` is kept when it fails:
-/// `<git-common-dir>/ank/output/<task>/<name>.out`.
+/// `<git-common-dir>/ank/output/<task>/<name>.out`, the name as [`file_stem`]
+/// writes it.
 ///
 /// Under the common directory and not the temporary one, so every linked
 /// worktree names the same file and a reader finds it after `done` has exited;
@@ -71,12 +72,25 @@ pub fn kept_output(worktree: &Path, task: &str, name: &str) -> Option<PathBuf> {
         d.join("ank")
             .join("output")
             .join(task)
-            .join(format!("{}.out", sanitized(name)))
+            .join(format!("{}.out", file_stem(name)))
     })
 }
 
-fn sanitized(name: &str) -> String {
-    name.replace(|c: char| !c.is_alphanumeric() && c != '-' && c != '_', "-")
+/// The part of a file name that stands for verifier `name`, one per name: the
+/// name itself when it holds only alphanumerics, '-' and '_', and otherwise
+/// the name with every other character made '-', then '.' and twelve hex
+/// characters of the name's own hash. Readable either way, and injective: a
+/// name rewritten carries a '.' no name left alone can hold, and two names
+/// rewritten alike, `a.b` and `a b`, differ by their hash (issue #867).
+fn file_stem(name: &str) -> String {
+    let keep = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    if name.chars().all(keep) {
+        return name.to_string();
+    }
+    let readable = name.replace(|c: char| !keep(c), "-");
+    let mut h = Sha256::new();
+    h.update(name.as_bytes());
+    format!("{readable}.{}", &hex::encode(h.finalize())[..12])
 }
 
 /// Writes `output` to `path` through a sibling file renamed into place, so a
@@ -853,7 +867,7 @@ pub fn run_until(
     let out_path = std::env::temp_dir().join(format!(
         "ank-verify-{}-{}.out",
         std::process::id(),
-        name.replace(|c: char| !c.is_alphanumeric(), "-")
+        file_stem(name)
     ));
     let file = std::fs::File::create(&out_path).map_err(|e| {
         CliError::new(
