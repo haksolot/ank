@@ -397,6 +397,8 @@ def clone(repo, rev, dest):
     git(dest, "fetch", "--quiet", "origin", "+refs/ank/*:refs/ank/*")
     git(dest, "checkout", "--quiet", "-B", "main", rev)
     git(dest, "update-ref", "refs/remotes/origin/main", rev)
+    # the measured commit is main's, wherever <repo>'s HEAD points
+    git(dest, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     git(dest, "config", "commit.gpgsign", "false")
     git(dest, "config", "user.name", "bench")
     git(dest, "config", "user.email", "bench@localhost")
@@ -493,6 +495,11 @@ def main(argv=None):
     p.add_argument("--word", default="index", help="the query for find")
     p.add_argument("--question", default="how many git processes does a read verb start", help="for recall")
     p.add_argument("--only", help="comma-separated verb labels to run (default: all)")
+    p.add_argument(
+        "--env", action="append", default=[], metavar="K=V",
+        help="set in ank's environment, e.g. to switch a local prototype's mechanism; repeatable",
+    )
+    p.add_argument("--setup", help="a shell command run in the clone once it is checked out")
     p.add_argument("--json", dest="json_out", help="also write every row to this file")
     p.add_argument("--keep", action="store_true", help="keep the clone")
     a = p.parse_args(argv)
@@ -512,7 +519,10 @@ def main(argv=None):
     print(f"ank {version} ({ank}); {gitv} ({real_git})")
     print(f"platform {sys.platform}, {a.reps} run(s) per verb and pass after warming, wall = best\n")
 
-    runner = Runner(ank, work, real_git)
+    extra = dict(kv.split("=", 1) for kv in a.env)
+    if extra:
+        print("env " + " ".join(f"{k}={v}" for k, v in extra.items()))
+    runner = Runner(ank, work, real_git, extra)
     dest = os.path.join(work, "repo")
     vs = verbs(a)
     if a.only:
@@ -521,6 +531,8 @@ def main(argv=None):
     rows = []
     try:
         clone(os.path.abspath(a.repo), rev, dest)
+        if a.setup:
+            subprocess.run(a.setup, shell=True, cwd=dest, check=True)
         runner.once(dest, ["status"])  # builds the index
         kinds = ref_kinds(
             subprocess.run(
