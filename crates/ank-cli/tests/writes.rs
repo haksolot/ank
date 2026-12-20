@@ -766,11 +766,10 @@ enum Stored {
     /// `new --title`, `new --scope`, `amend --scope`, `log`: surrounding
     /// whitespace trimmed.
     Trimmed,
-    /// `new --criteria`: trailing whitespace trimmed, one newline appended.
+    /// `new --criteria`, `new adr --constraint`, `amend --criteria`: trailing
+    /// whitespace trimmed, one newline appended, and the indent of the first
+    /// line kept (TASK-d39a2c4abd6f).
     EndTrimmedLine,
-    /// `new adr --constraint`, `amend --criteria`: trimmed, one newline
-    /// appended.
-    TrimmedLine,
     /// `claim --criteria`: one newline appended when there is none.
     Line,
 }
@@ -780,7 +779,6 @@ impl Stored {
         match self {
             Stored::Trimmed => given.trim().to_string(),
             Stored::EndTrimmedLine => format!("{}\n", given.trim_end()),
-            Stored::TrimmedLine => format!("{}\n", given.trim()),
             Stored::Line if given.ends_with('\n') => given.to_string(),
             Stored::Line => format!("{given}\n"),
         }
@@ -989,7 +987,7 @@ fn new_writes_a_multi_line_criterion_or_constraint_so_that_it_reads_back_as_itse
             &repo,
             "new adr --constraint",
             given,
-            Stored::TrimmedLine,
+            Stored::EndTrimmedLine,
             &out,
             &before,
             |out| {
@@ -1030,7 +1028,7 @@ fn amend_and_claim_write_a_criterion_or_scope_so_that_it_reads_back_as_itself() 
             &repo,
             "amend --criteria",
             given,
-            Stored::TrimmedLine,
+            Stored::EndTrimmedLine,
             &out,
             &before,
             |_| scalar(field(&served_frontmatter(&repo, &id), "done_criteria")),
@@ -1105,6 +1103,72 @@ fn amend_and_claim_write_a_criterion_or_scope_so_that_it_reads_back_as_itself() 
                     .and_then(scalar)
             },
         );
+    }
+    check_reads_everything(&repo);
+}
+
+/// Keeping the indent of a criterion's or a constraint's first line is not
+/// accepting a blank one, and it does not reach the other values `new` trims
+/// (TASK-d39a2c4abd6f).
+#[test]
+fn a_blank_criterion_or_constraint_is_refused_and_a_title_is_still_trimmed() {
+    let repo = round_trip_repo("roundtrip-blank");
+    let made = ank_unguarded(
+        &repo,
+        AGENT,
+        &[
+            "new",
+            "task",
+            "--title",
+            "   spaced title  ",
+            "--scope",
+            "src/**",
+            "--no-verify",
+        ],
+    );
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let id = printed_id(&made, "TASK-");
+    assert_eq!(
+        scalar(field(&served_frontmatter(&repo, &id), "title")).as_deref(),
+        Some("spaced title"),
+        "a title opening on spaces is stored trimmed"
+    );
+    for blank in ["", "  ", "\t\n  \n"] {
+        let before = entity_files(&repo);
+        let out = ank_unguarded(&repo, AGENT, &["amend", &id, "--criteria", blank]);
+        assert_eq!(
+            out.status.code(),
+            Some(7),
+            "amend --criteria {blank:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(entity_files(&repo), before);
+
+        let out = ank_unguarded(
+            &repo,
+            AGENT,
+            &[
+                "new",
+                "adr",
+                "--title",
+                "rule",
+                "--scope",
+                "src/**",
+                "--constraint",
+                blank,
+            ],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(7),
+            "new adr --constraint {blank:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(entity_files(&repo), before);
     }
     check_reads_everything(&repo);
 }
