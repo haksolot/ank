@@ -263,7 +263,7 @@ pub const VARIABLES: &[Variable] = &[
         read_by: "`ank mcp`",
         changes: "how many seconds one tool call may run before the session ends it, with \
                   every process it started, and answers it as a refusal with code 4; unset, \
-                  not a whole number, or zero, 3600. It must exceed the longest verifier \
+                  zero, or anything but a whole number, 3600. It must exceed the longest verifier \
                   timeout a `done` called through the session runs, or that `done` is ended \
                   before its verifiers are",
         interface: true,
