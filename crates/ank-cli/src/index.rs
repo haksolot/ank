@@ -212,6 +212,28 @@ const STEPS_ENV: &str = ank_contract::env::ANK_INDEX_STEPS;
 /// is written anywhere.
 const REFRESHED_ENV: &str = ank_contract::env::ANK_INDEX_REFRESHED;
 
+/// Where a verb writes how many entity rows its queries returned, summed over
+/// every query the process made (TASK-46cab6290288).
+///
+/// **A knob for a test**, on the terms of the three above: it is how the test
+/// through the binary decides that `status` and `find <word>` read the rows of
+/// their answer rather than every hot row, by a count and not by a wall.
+/// Unset, nothing is counted and nothing is written.
+const ROWS_ENV: &str = ank_contract::env::ANK_INDEX_ROWS;
+
+/// Adds `n` to the entity rows this process read, and rewrites the running
+/// total into the file [`ROWS_ENV`] names. A file it cannot write costs the
+/// verb nothing.
+fn note_rows(n: usize) {
+    static TARGET: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(path) = TARGET.get_or_init(|| std::env::var_os(ROWS_ENV).map(PathBuf::from)) else {
+        return;
+    };
+    let total = TOTAL.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed) + n as u64;
+    let _ = std::fs::write(path, total.to_string());
+}
+
 fn busy_timeout() -> std::time::Duration {
     match std::env::var(BUSY_TIMEOUT_ENV)
         .ok()
@@ -1736,10 +1758,13 @@ impl Index {
                 self.visible()
             ))
             .map_err(|e| self.err(e))?;
-        stmt.query_row(params![id.to_string()], read_row)
+        let row = stmt
+            .query_row(params![id.to_string()], read_row)
             .optional()
             .map_err(|e| self.err(e))?
-            .transpose()
+            .transpose()?;
+        note_rows(usize::from(row.is_some()));
+        Ok(row)
     }
 
     /// Every entity, ordered by id so that two reads of an unchanged corpus
@@ -1927,16 +1952,47 @@ impl Index {
     /// index is asked for, so without the archive an archived entry is outside
     /// it as it is outside the listing.
     pub fn revisions(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.revisions_where("1 = 1", &[])
+    }
+
+    /// [`Index::revisions`] for the entities among `ids` alone, each the very
+    /// value the whole map holds for it: its own file and the entries about
+    /// it, read without the rows of the others (TASK-46cab6290288).
+    pub fn revisions_of(
+        &self,
+        ids: &[EntityId],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        for chunk in ids.chunks(400) {
+            let names: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            let list = in_list(names.len());
+            out.extend(self.revisions_where(
+                &format!("(entities.id {list} OR entities.about {list})"),
+                &names,
+            )?);
+        }
+        Ok(out)
+    }
+
+    /// The revisions of the rows `filter` selects, an entity's own row and its
+    /// entries' both selected or the entity left out of the answer.
+    fn revisions_where(
+        &self,
+        filter: &str,
+        args: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT entities.id, entities.about, files.hash FROM entities \
-                 JOIN files ON files.path = entities.path WHERE {} ORDER BY entities.id",
+                 JOIN files ON files.path = entities.path WHERE {} AND {filter} \
+                 ORDER BY entities.id",
                 self.visible()
             ))
             .map_err(|e| self.err(e))?;
+        let mut read = 0usize;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1948,11 +2004,13 @@ impl Index {
         let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in rows {
             let (id, about, hash) = row.map_err(|e| self.err(e))?;
+            read += 1;
             if !about.is_empty() {
                 entries.entry(about).or_default().push(hash.clone());
             }
             own.insert(id, hash);
         }
+        note_rows(read);
         Ok(own
             .into_iter()
             .map(|(id, hash)| {
@@ -1991,6 +2049,89 @@ impl Index {
             ),
             params![kind.as_str(), status],
         )
+    }
+
+    /// The visible entities among `ids`, ordered by id; an id no visible row
+    /// carries is not answered. The rows a listing needs for a handful of
+    /// entities it already names, read without reading the others
+    /// (TASK-46cab6290288).
+    pub fn rows_of(&self, ids: &[EntityId]) -> Result<Vec<Row>> {
+        let mut out = Vec::new();
+        // Under SQLite's oldest limit on bound parameters, 999.
+        for chunk in ids.chunks(900) {
+            let names: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            out.extend(self.query(
+                &format!(
+                    "{SELECT_ROW} WHERE {} AND id {} ORDER BY id",
+                    self.visible(),
+                    in_list(names.len())
+                ),
+                rusqlite::params_from_iter(names.iter()),
+            )?);
+        }
+        out.sort_by_key(|r| r.id.to_string());
+        Ok(out)
+    }
+
+    /// How many visible entities of one of `kinds` stand at `status`, in one
+    /// row: what `status` prints, and not the rows it would count.
+    pub fn count(&self, kinds: &[EntityKind], status: &str) -> Result<usize> {
+        let mut args: Vec<String> = kinds.iter().map(|k| k.as_str().to_string()).collect();
+        let sql = format!(
+            "SELECT COUNT(*) FROM entities WHERE {} AND kind {} AND status = ?{}",
+            self.visible(),
+            in_list(args.len()),
+            args.len() + 1
+        );
+        args.push(status.to_string());
+        let n: i64 = self
+            .conn
+            .query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| r.get(0))
+            .map_err(|e| self.err(e))?;
+        note_rows(1);
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    /// Whether a visible entity is dated after `now`, seconds since the epoch,
+    /// read the way [`crate::claim::parse_utc`] reads a `created`.
+    ///
+    /// **The query selects the candidates and `parse_utc` decides**, so the
+    /// answer is the one a pass over every row gave. A `created` in canonical
+    /// form compares as text the way its instant compares in time, except
+    /// where `parse_utc` carries an out-of-range field over: a day past the
+    /// month's end (at most three days, the 31st of a February) or a 60th
+    /// second. So a canonical value, to the second or to the minute, is a
+    /// candidate when it is after `now` as text, or when it carries one of
+    /// those fields and is within four days of `now`; anything else is always
+    /// one. What comes back is a
+    /// handful of rows where the pass read every hot row (TASK-46cab6290288).
+    pub fn any_created_after(&self, now: i64) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT created FROM entities WHERE {} AND (\
+                 NOT (created GLOB ?1 OR created GLOB ?4) OR created > ?2 OR \
+                 (created > ?3 AND (substr(created, 9, 2) > '28' OR substr(created, 18, 2) > '59')))",
+                self.visible()
+            ))
+            .map_err(|e| self.err(e))?;
+        let candidates = stmt
+            .query_map(
+                params![
+                    CANONICAL_INSTANT,
+                    crate::claim::format_utc(now),
+                    crate::claim::format_utc(now - 4 * 86_400),
+                    MINUTE_INSTANT
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(|e| self.err(e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| self.err(e))?;
+        note_rows(candidates.len());
+        Ok(candidates
+            .iter()
+            .any(|c| crate::claim::parse_utc(c).is_some_and(|at| at > now)))
     }
 
     /// The entities whose file the refresh recorded as modified at or after
@@ -2338,9 +2479,31 @@ impl Index {
         for row in rows {
             out.push(row.map_err(|e| self.err(e))??);
         }
+        note_rows(out.len());
         Ok(out)
     }
 }
+
+/// `IN (?1, ?2, ...)` for `n` parameters, `IN (NULL)` for none: an empty list
+/// is a list nothing is in, and SQLite refuses `IN ()` on older versions.
+fn in_list(n: usize) -> String {
+    if n == 0 {
+        return "IN (NULL)".to_string();
+    }
+    let marks: Vec<String> = (1..=n).map(|i| format!("?{i}")).collect();
+    format!("IN ({})", marks.join(", "))
+}
+
+/// A `created` in the form every writer of the corpus emits,
+/// `YYYY-MM-DDThh:mm:ssZ`, as a `GLOB` pattern.
+const CANONICAL_INSTANT: &str =
+    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z";
+
+/// The same to the minute, `YYYY-MM-DDThh:mmZ`, the form of the oldest log
+/// entries. Against a canonical instant it compares as text the way it does in
+/// time, except at the same minute, where `Z` sorts after `:` and the text
+/// says later: a candidate too many, never one too few.
+const MINUTE_INSTANT: &str = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z";
 
 /// Turns what someone typed into an FTS5 MATCH expression, or `None` when there
 /// is nothing left to search for.
@@ -3043,6 +3206,56 @@ mod tests {
             version: 1,
             body: "\nFree body.\n".into(),
         })
+    }
+
+    /// What `status` keys its verdict on (TASK-46cab6290288): whether a hot
+    /// entity is dated after now, in the reading `claim::parse_utc` gives a
+    /// `created`, carried-over fields included, and never in the reading the
+    /// text alone would give.
+    #[test]
+    fn a_future_date_is_found_by_the_instant_parse_utc_reads() {
+        let at = |t: &str| crate::claim::parse_utc(t).unwrap();
+        let cases: &[(&str, &str, bool)] = &[
+            ("2026-12-20T12:00:01Z", "2026-12-20T12:00:00Z", true),
+            ("2026-12-20T12:00:00Z", "2026-12-20T12:00:00Z", false),
+            ("2020-01-01T00:00:00Z", "2026-12-20T12:00:00Z", false),
+            // The 31st of February is the 3rd of March: after noon on the 1st,
+            // though before it as text.
+            ("2026-02-31T00:00:00Z", "2026-03-01T12:00:00Z", true),
+            // The 29th of a February with 28 days is the 1st of March, at
+            // midnight: before noon.
+            ("2026-02-29T00:00:00Z", "2026-03-01T12:00:00Z", false),
+            ("2026-02-30T23:00:00Z", "2026-03-02T12:00:00Z", true),
+            // A 60th second is the next minute.
+            ("2026-12-20T11:59:60Z", "2026-12-20T12:00:00Z", false),
+            ("2026-12-20T11:59:60Z", "2026-12-20T11:59:59Z", true),
+            // Not in canonical form, read all the same.
+            ("2026-12-21T00:00Z", "2026-12-20T12:00:00Z", true),
+            ("2026-12-19T00:00Z", "2026-12-20T12:00:00Z", false),
+            ("2026-12-20T12:00Z", "2026-12-20T12:00:00Z", false),
+            ("2026-12-20T12:01Z", "2026-12-20T12:00:59Z", true),
+            ("2026-02-31T00:00Z", "2026-03-01T12:00:00Z", true),
+            ("12026-01-01T00:00:00Z", "2026-12-20T12:00:00Z", true),
+            // Unreadable, so never dated after anything.
+            ("2026-13-01T00:00:00Z", "2026-12-20T12:00:00Z", false),
+            ("not a date", "2026-12-20T12:00:00Z", false),
+        ];
+        for (created, now, expected) in cases {
+            let t = Temp::new();
+            let mut e = task("0000000000a1", "Dated", TaskStatus::Open);
+            if let Entity::Task(task) = &mut e {
+                task.created = (*created).to_string();
+            }
+            t.write(&e);
+            let index = Index::open(&t.0).unwrap();
+            let row = index.get(e.id()).unwrap().expect("the task is indexed");
+            assert_eq!(row.created, *created, "the index holds another value");
+            assert_eq!(
+                index.any_created_after(at(now)).unwrap(),
+                *expected,
+                "created {created} against now {now}"
+            );
+        }
     }
 
     fn adr(hex: &str, title: &str) -> Entity {

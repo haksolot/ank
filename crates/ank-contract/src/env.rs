@@ -54,6 +54,7 @@ pub const ANK_PERMISSIONS_ENFORCE: &str = "ANK_PERMISSIONS_ENFORCE";
 pub const ANK_INDEX_BUSY_MS: &str = "ANK_INDEX_BUSY_MS";
 pub const ANK_INDEX_STEPS: &str = "ANK_INDEX_STEPS";
 pub const ANK_INDEX_REFRESHED: &str = "ANK_INDEX_REFRESHED";
+pub const ANK_INDEX_ROWS: &str = "ANK_INDEX_ROWS";
 pub const ANK_TRACE_READS: &str = "ANK_TRACE_READS";
 pub const ANK_WATCH_DECLARE: &str = "ANK_WATCH_DECLARE";
 pub const ANK_WATCH_DECLARE_GATE: &str = "ANK_WATCH_DECLARE_GATE";
@@ -309,6 +310,12 @@ pub const VARIABLES: &[Variable] = &[
         name: ANK_INDEX_REFRESHED,
         read_by: "every verb that opens the index",
         changes: "a file every refresh appends what it hashed and reindexed to",
+        interface: false,
+    },
+    Variable {
+        name: ANK_INDEX_ROWS,
+        read_by: "every verb that reads the index",
+        changes: "a file the number of entity rows a verb's queries returned is written to",
         interface: false,
     },
     Variable {

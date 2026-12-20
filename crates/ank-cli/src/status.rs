@@ -85,8 +85,10 @@ pub fn run(
         Some(_) => "stays on origin",
     };
 
+    // **The rows of the answer, and not every hot row** (TASK-46cab6290288):
+    // the held task, the titles of what is held elsewhere, the ADRs a held
+    // perimeter is judged against, and a count where a count is printed.
     let mut index = Index::open(&repo.ank)?;
-    let rows = index.all()?;
 
     // **Every live claim in the repository, the caller's and everybody
     // else's** (§5, TASK-dacbcae6134c). `context` in execution mode shows none
@@ -135,9 +137,13 @@ pub fn run(
             raw.to_string()
         }
     };
-    let claimed: Option<(&Row, String, String)> = held.as_ref().and_then(|(id, _, record)| {
-        rows.iter()
-            .find(|r| &r.id == id)
+    let held_row = match &held {
+        Some((id, _, _)) => index.get(id)?,
+        None => None,
+    };
+    let claimed: Option<(&Row, String, String)> = held.as_ref().and_then(|(_, _, record)| {
+        held_row
+            .as_ref()
             .map(|r| (r, record.expires.clone(), record.claimed.clone()))
     });
 
@@ -180,17 +186,17 @@ pub fn run(
         .claims
         .iter()
         .filter_map(|(id, state)| match state {
-            // **The title, joined here and not looked up later.** The rows are
-            // already loaded, so it costs nothing; without it the reader holds
-            // an id and has to run `show` once per claim to learn what anybody
-            // is doing, which is the question the section exists to answer.
+            // **The title, joined below in one query for every line.** Without
+            // it the reader holds an id and has to run `show` once per claim
+            // to learn what anybody is doing, which is the question the
+            // section exists to answer.
             context::Coordination::Claimed {
                 holder,
                 claimed,
                 expires,
             } if holder != identity => Some(Held {
                 id: id.clone(),
-                title: title_of(&rows, id),
+                title: None,
                 holder: Some(holder.clone()),
                 claimed: Some(claimed.clone()),
                 expires: Some(expires.clone()),
@@ -233,7 +239,7 @@ pub fn run(
         }
         elsewhere.push(Held {
             id: id.clone(),
-            title: title_of(&rows, id),
+            title: None,
             holder: Some(holder.clone()),
             claimed: Some(claimed.clone()),
             expires: Some(expires.clone()),
@@ -299,7 +305,7 @@ pub fn run(
             }
             elsewhere.push(Held {
                 id: id.clone(),
-                title: title_of(&rows, id),
+                title: None,
                 holder: None,
                 claimed: None,
                 expires: None,
@@ -319,6 +325,18 @@ pub fn run(
     // task alone rather than the peer's corpus parsed to name a few. Shown and
     // never arbitrated: claims stay per repository (ADR-ed3e14d0f991), so a
     // claim this identity holds over there is listed like anybody's.
+    // The titles of every line of this corpus, in one query that reads their
+    // rows and no other.
+    let mut wanted: Vec<ank_core::EntityId> = elsewhere.iter().map(|h| h.id.clone()).collect();
+    wanted.sort_by_key(|id| id.to_string());
+    wanted.dedup();
+    let titled = index.rows_of(&wanted)?;
+    for held in &mut elsewhere {
+        held.title = titled
+            .iter()
+            .find(|r| r.id == held.id)
+            .map(|r| r.title.clone());
+    }
     let peered = inv.has("--peers").then(|| crate::repo::peers_of(repo, cfg));
     if let Some((peers, warnings)) = &peered {
         if !inv.quiet() {
@@ -379,7 +397,6 @@ pub fn run(
         repo,
         cfg,
         &mut index,
-        &rows,
         &plane,
         default_branch.as_deref(),
         here_refs.as_deref(),
@@ -390,21 +407,21 @@ pub fn run(
         entities: verdict.drift_entities,
     });
 
-    let constraints = rows
-        .iter()
-        .filter(|r| r.kind == EntityKind::Adr && r.status == "accepted")
-        .filter(|r| match &claimed {
-            // Under a claim the perimeter is the task's own scope, and a scope
-            // is a set of globs rather than a path — so the question is whether
-            // the two sets can meet, asked at the directory each glob is
-            // anchored at.
-            Some((task, _, _)) => task
-                .scope
-                .iter()
-                .any(|g| context::in_perimeter(&r.scope, Some(&anchor_of(g)))),
-            None => true,
-        })
-        .count();
+    let constraints = match &claimed {
+        // Under a claim the perimeter is the task's own scope, and a scope is a
+        // set of globs rather than a path — so the question is whether the two
+        // sets can meet, asked at the directory each glob is anchored at.
+        Some((task, _, _)) => index
+            .by_status(EntityKind::Adr, "accepted")?
+            .iter()
+            .filter(|r| {
+                task.scope
+                    .iter()
+                    .any(|g| context::in_perimeter(&r.scope, Some(&anchor_of(g))))
+            })
+            .count(),
+        None => index.count(&[EntityKind::Adr], "accepted")?,
+    };
     // The peer ADRs that bind this perimeter, under `--peers`: the resolution
     // `context` serves them by, over the peers already opened above, so each is
     // opened once and an unreadable one warned about once (ADR-67f7abf3657e).
@@ -429,10 +446,7 @@ pub fn run(
     // empty queue over a document sitting in one. The constraints line above
     // stays ADR-only, because it counts what binds this perimeter and a spec
     // declares no constraint.
-    let queue = rows
-        .iter()
-        .filter(|r| matches!(r.kind, EntityKind::Adr | EntityKind::Spec) && r.status == "proposed")
-        .count();
+    let queue = index.count(&[EntityKind::Adr, EntityKind::Spec], "proposed")?;
 
     // Finished on a branch the default has not caught up with. `inspect` has
     // already decided this; reading its findings keeps one answer rather than
@@ -836,13 +850,12 @@ fn corpus_verdict(
     repo: &Repo,
     cfg: &Config,
     index: &mut Index,
-    rows: &[Row],
     plane: &context::Plane,
     default_branch: Option<&str>,
     refs: Option<&[git::AnkRef]>,
     remotes: Option<crate::init::Remotes>,
 ) -> Result<Verdict> {
-    let key = verdict_key(repo, index, rows, plane, default_branch, refs, remotes)?;
+    let key = verdict_key(repo, index, plane, default_branch, refs, remotes)?;
     if let Some(key) = &key {
         if let Some(hit) = index.verdict(key) {
             return Ok(hit);
@@ -896,7 +909,6 @@ fn corpus_verdict(
 fn verdict_key(
     repo: &Repo,
     index: &Index,
-    rows: &[Row],
     plane: &context::Plane,
     default_branch: Option<&str>,
     refs: Option<&[git::AnkRef]>,
@@ -914,11 +926,7 @@ fn verdict_key(
     // would be a second copy of a rule that lives in the check. A corpus in this
     // condition is already anomalous and `check` says so; what it costs is the
     // full price, which is exactly what a verb with no key owes.
-    let now = crate::claim::now_secs();
-    if rows
-        .iter()
-        .any(|r| crate::claim::parse_utc(&r.created).is_some_and(|at| at > now))
-    {
+    if index.any_created_after(crate::claim::now_secs())? {
         return Ok(None);
     }
     let mut material = format!("ank {}\n", env!("CARGO_PKG_VERSION"));
@@ -1081,11 +1089,6 @@ impl Held {
             _ => "on origin only".to_string(),
         }
     }
-}
-
-/// The title the corpus carries for a claimed task, if it carries the task.
-fn title_of(rows: &[Row], id: &ank_core::EntityId) -> Option<String> {
-    rows.iter().find(|r| &r.id == id).map(|r| r.title.clone())
 }
 
 /// What `--remote` obtained.

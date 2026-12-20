@@ -86,6 +86,7 @@ fn the_command_prints_a_row_for_every_variable_the_binary_reads() {
         "ANK_GUARD_EDIT",
         "ANK_INDEX_BUSY_MS",
         "ANK_INDEX_REFRESHED",
+        "ANK_INDEX_ROWS",
         "ANK_INDEX_STEPS",
         "ANK_MCP_CALL_SECONDS",
         "ANK_PERMISSIONS_ENFORCE",
