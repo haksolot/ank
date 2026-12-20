@@ -273,8 +273,8 @@ anything.
 `constraint`. Two spaces of indent, and the chomping indicator records how the
 value ends: `|` when it ends in exactly one newline, `|-` when it ends in none,
 and `|+` when it ends in more than one or is nothing but newlines. When the
-first line that is not empty opens on a space or a tab, the indent is declared
-rather than detected, `|2` (so `|2-`, `|2`, `|2+`): YAML would otherwise take
+first non-empty line opens on a space or a tab, the block declares its indent
+explicitly, `|2` (so `|2-`, `|2`, `|2+`): YAML would otherwise take
 the block's indent from that line and end the block on the next one.
 
     done_criteria: |
@@ -350,7 +350,7 @@ splitting, not after. `ank init` writes a `.gitattributes` carrying
 `.ank/** text eol=lf`, because on Windows git would otherwise convert back on
 every checkout what the tool has just normalised.
 
-**A byte order mark is read past, never written**, for the same reason: a file
+**A byte order mark is read past, and the serializer drops it**, for the same reason: a file
 an editor saved with one opens on `---` all the same, and refusing it as
 missing frontmatter names the wrong byte. `check` reports it as a
 non-canonical form, and the first rewrite drops it.
