@@ -29712,3 +29712,143 @@ fn the_config_keys_page_states_that_a_written_empty_can_differs_from_none() {
         "{row}"
     );
 }
+
+/// Issue #870. A repository with no commit gives `done` no HEAD to name in the
+/// completion record, and it used to find that out last: the verifiers ran,
+/// the task file was written done, a proof `local/<hash>@` was appended, and
+/// only then did the completion fail at exit 9, leaving the file done over a
+/// live claim and one more proof for every retry. The refusal comes first now,
+/// on both roads to a proof, and leaves nothing behind however often it is
+/// asked.
+#[test]
+fn done_in_a_repository_with_no_commit_refuses_before_any_verifier_and_writes_nothing() {
+    const VERIFIED: &str = "TASK-0000000870a1";
+    const TYPED: &str = "TASK-0000000870a2";
+    const AGENT: &str = "claude-code@ank";
+    let r = Repo::new();
+    r.set_config(
+        "schema: 1\nclaim_ttl_max: 2h\ndefault_branch: main\n\
+         verifiers:\n  witness:\n    run: echo ran >> verifier-ran\n",
+    );
+    let witness = r.0.join("verifier-ran");
+    r.seed_task_with(VERIFIED, Some("A verifiable criterion."), &["witness"]);
+    r.seed_task(TYPED, Some("A criterion settled by a typed proof."));
+    assert!(
+        git_command(&r.0)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout
+            .is_empty(),
+        "the fixture has no commit"
+    );
+
+    for (id, args) in [
+        (VERIFIED, vec!["done"]),
+        (TYPED, vec!["done", "--proof", "assertion:it holds"]),
+    ] {
+        let before = r.task_text(id);
+        let out = r.ank(AGENT, &["claim", id]);
+        assert_eq!(code(&out), 0, "{}", both_streams(&out));
+        let claimed = r.task_text(id);
+        for attempt in 1..=3 {
+            let out = r.ank(AGENT, &args);
+            assert_eq!(
+                code(&out),
+                7,
+                "{id}, attempt {attempt}: a missing commit is a prerequisite: {}",
+                both_streams(&out)
+            );
+            let said = stderr(&out);
+            assert!(
+                said.contains("done needs a commit"),
+                "{id}, attempt {attempt}: the refusal says what is missing: {said}"
+            );
+            assert!(
+                said.contains("git commit"),
+                "{id}, attempt {attempt}: and names the command that supplies it: {said}"
+            );
+            assert!(
+                !witness.exists(),
+                "{id}, attempt {attempt}: no verifier ran"
+            );
+            let text = r.task_text(id);
+            assert_eq!(
+                text, claimed,
+                "{id}, attempt {attempt}: the task file is untouched"
+            );
+            assert!(!text.contains("status: done"), "{text}");
+            assert!(!text.contains("proof:"), "no proof was added: {text}");
+        }
+        assert_ne!(before, claimed, "the claim moved the task to in_progress");
+        assert!(
+            r.claim_ref(id).is_some(),
+            "{id}: the claim is still held, so the task can still be closed"
+        );
+        let out = r.ank(AGENT, &["release", id, "--reason", "no commit yet"]);
+        assert_eq!(code(&out), 0, "{}", both_streams(&out));
+    }
+
+    // With a commit, the same task closes once, with the one proof it earned.
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "first"]);
+    let out = r.ank(AGENT, &["claim", VERIFIED]);
+    assert_eq!(code(&out), 0, "{}", both_streams(&out));
+    let out = r.ank(AGENT, &["done"]);
+    assert_eq!(code(&out), 0, "{}", both_streams(&out));
+    let text = r.task_text(VERIFIED);
+    assert!(text.contains("status: done"), "{text}");
+    assert_eq!(
+        text.matches("verifier: witness").count(),
+        1,
+        "exactly one proof: {text}"
+    );
+}
+
+/// Issue #871. `commit:HEAD`, `commit:HEAD~0` and `commit:<branch>` were
+/// checked against git and then stored as typed, so the proof named whatever
+/// the branch pointed at next. What is stored is the full object id the name
+/// resolved to when the proof was given.
+#[test]
+fn a_commit_proof_named_symbolically_is_stored_as_the_object_it_resolved_to() {
+    const AGENT: &str = "claude-code@ank";
+    let r = Repo::new();
+    std::fs::write(r.0.join("seed.txt"), "x").unwrap();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed"]);
+    let head = r.head();
+    let short = &head[..9];
+    let names = ["HEAD", "HEAD~0", "main", short];
+    let ids: Vec<String> = (0..names.len())
+        .map(|i| format!("TASK-0000000871a{i}"))
+        .collect();
+    for id in &ids {
+        r.seed_task(id, Some("A criterion settled by a commit."));
+    }
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "tasks"]);
+    let tip = r.head();
+    assert_ne!(tip, head);
+
+    for (id, name) in ids.iter().zip(names) {
+        let out = r.ank(AGENT, &["claim", id]);
+        assert_eq!(code(&out), 0, "{}", both_streams(&out));
+        let out = r.ank(AGENT, &["done", "--proof", &format!("commit:{name}")]);
+        assert_eq!(code(&out), 0, "commit:{name}: {}", both_streams(&out));
+        let expected = if name == short { &head } else { &tip };
+        let text = r.task_text(id);
+        assert!(
+            text.contains(&format!("type: commit\n    ref: {expected}\n")),
+            "commit:{name} is stored as the full id {expected}: {text}"
+        );
+        assert!(
+            !text.contains(&format!("ref: {name}\n")),
+            "and never as the name typed: {text}"
+        );
+        assert!(
+            stdout(&out).contains(expected.as_str()),
+            "the line printing the proof names the object too: {}",
+            stdout(&out)
+        );
+    }
+}

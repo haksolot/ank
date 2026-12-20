@@ -1690,6 +1690,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         refuses: &[
             refuses(ExitCode::Proof, "no proof, and the task's verify: list names no verifier to produce one"),
             refuses(ExitCode::Transition, "no claim held by this agent, or the frozen done_criteria has diverged"),
+            refuses(ExitCode::Prerequisite, "HEAD names no commit: done needs one to record the close on, and refuses before any verifier runs"),
             UNPARSEABLE_CALL,
             ENTITY_MOVED,
             NO_GIT,
