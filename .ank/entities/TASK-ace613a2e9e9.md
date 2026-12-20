@@ -5,7 +5,7 @@ slug: ank-recall-task-lists-the-log-entries-of-other-t
 title: ank recall --task lists the log entries of other tasks whose scope meets the task's, archived ones included, as information
 created: 2026-12-20T13:08:59Z
 author: ZeDKouill3@claude
-status: in_progress
+status: done
 scope:
   - crates/ank-cli/src/index.rs
   - crates/ank-cli/src/commands.rs
@@ -18,8 +18,51 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
+proof:
+  - type: test
+    ref: local/e3b0c44298fc@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: fmt-check@695ca51e4ab9
+    via: verifier
+  - type: test
+    ref: local/3e12868b51ad@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: test-ank-core@835b758e7ce5
+    via: verifier
+  - type: test
+    ref: local/0b31dd7a2813@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: test-ank-contract@0af4f641583a
+    via: verifier
+  - type: test
+    ref: local/dc2faeadc546@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: test-ank-daemon@5bd3959f3ef9
+    via: verifier
+  - type: test
+    ref: local/408b960611a5@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: test-ank-mcp@9352d5d025bc
+    via: verifier
+  - type: test
+    ref: local/5311c0b371fd@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: test-ank-tui@d5ab50cd6075
+    via: verifier
+  - type: test
+    ref: local/4d882f050b9c@4195023
+    tree: scope/b11f96a7e5ff
+    criteria: 65b4e2fbfc23
+    verifier: test-ank-cli@d77c7d375ea4
+    via: verifier
 schema: 4
-version: 5
+version: 6
 ---
 
 Proposed on #894 and agreed there. The gap: a task claimed on a scope another task already worked sees nothing of that task's ank log entries unless its agent guesses their words, and ank done archives those entries at the close, where recall reads only under --all.
