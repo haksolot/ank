@@ -5,7 +5,7 @@ slug: no-read-verb-reads-every-hot-entity-file-at-star
 title: "No read verb reads every hot entity file at startup: the schema-ahead warning is answered from the index"
 created: 2026-12-20T17:45:26Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/cli.rs
   - crates/ank-cli/src/repo.rs
@@ -18,7 +18,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
 schema: 4
-version: 1
+version: 2
 ---
 
 Candidate 1 of TASK-2e2a2d0f1f97's log (LOG-b16d2ad378e7), the largest lever on Sean's priority: reading one named entity should not cost a read per entity. The stat walk stays; that is a separate task.

@@ -1230,14 +1230,25 @@ impl SchemaAhead {
 /// so a `schema:` in a body is never mistaken for the field, and only the head
 /// of each file is ever touched.
 pub fn declared_schema(path: &Path) -> Option<u32> {
-    let mut lines = BufReader::new(std::fs::File::open(path).ok()?).lines();
+    let lines = BufReader::new(std::fs::File::open(path).ok()?).lines();
+    declared_schema_in_lines(lines.map(|l| l.ok()))
+}
+
+/// [`declared_schema`] of bytes already read, which is what the index refresh
+/// holds for every file whose content it takes in (TASK-af4c904627be): one
+/// rule for the field, whether the head is read for it or was read anyway.
+pub fn declared_schema_in(text: &str) -> Option<u32> {
+    declared_schema_in_lines(text.lines().map(|l| Some(l.to_string())))
+}
+
+fn declared_schema_in_lines(mut lines: impl Iterator<Item = Option<String>>) -> Option<u32> {
     // The frontmatter opens on the first line; anything else is not an entity
     // and has no schema to declare.
-    if lines.next()?.ok()?.trim_end() != "---" {
+    if lines.next()??.trim_end() != "---" {
         return None;
     }
     for line in lines {
-        let line = line.ok()?;
+        let line = line?;
         let line = line.trim_end();
         if line == "---" {
             return None;
@@ -1251,32 +1262,50 @@ pub fn declared_schema(path: &Path) -> Option<u32> {
     None
 }
 
-/// Whether this corpus declares a schema this build does not know.
-///
-/// One `read_dir` per layout directory and the head of each entity file — the
-/// same walk the index already performs, and cheaper, since nothing here reads
-/// a file whole. The index cannot answer instead: it records the hash of a
-/// file it failed to parse, so the second invocation over the same corpus sees
-/// it unchanged and reports nothing at all.
-pub fn schema_ahead(repo: &Repo) -> Option<SchemaAhead> {
-    let store = Store::new(&repo.ank);
-    let ids = store.list_ids().ok()?;
-    let mut found = SCHEMA_VERSION;
-    let mut entities = 0;
-    for id in ids {
-        match declared_schema(&store.read_path_of(&id)) {
-            Some(schema) if schema > SCHEMA_VERSION => {
+impl SchemaAhead {
+    /// What a set of declared schemas amounts to: `None` when none is past the
+    /// one this build reads. One fold for the two places that know the
+    /// schemas, the index and the walk below, so they cannot count apart.
+    pub fn of(declared: impl IntoIterator<Item = u32>) -> Option<SchemaAhead> {
+        let mut found = SCHEMA_VERSION;
+        let mut entities = 0;
+        for schema in declared {
+            if schema > SCHEMA_VERSION {
                 entities += 1;
                 found = found.max(schema);
             }
-            _ => {}
         }
+        (entities > 0).then_some(SchemaAhead {
+            found,
+            supported: SCHEMA_VERSION,
+            entities,
+        })
     }
-    (entities > 0).then_some(SchemaAhead {
-        found,
-        supported: SCHEMA_VERSION,
-        entities,
-    })
+}
+
+/// Whether this corpus declares a schema this build does not know, by reading
+/// the head of every hot entity file.
+///
+/// **No longer what a verb asks** (TASK-af4c904627be). It was asked at startup
+/// of every verb, and the read of every hot file it costs was the whole of the
+/// slope a read verb paid per hot file: 81% of `show <id>`'s read system calls
+/// at 4,573 hot files (TASK-2e2a2d0f1f97). The index records the schema each
+/// file declares when its refresh takes the file in, which it does for every
+/// file whose bytes changed, a file it cannot parse included, so
+/// [`crate::index::Index::schema_ahead`] answers instead. This walk is what
+/// answers when no index can be opened at all.
+pub fn schema_ahead(repo: &Repo) -> Option<SchemaAhead> {
+    schema_ahead_walked(&repo.ank)
+}
+
+/// [`schema_ahead`] for the `.ank/` directory `ank`.
+pub fn schema_ahead_walked(ank: &Path) -> Option<SchemaAhead> {
+    let store = Store::new(ank);
+    let ids = store.list_ids().ok()?;
+    SchemaAhead::of(
+        ids.iter()
+            .filter_map(|id| declared_schema(&store.read_path_of(id))),
+    )
 }
 
 #[cfg(test)]

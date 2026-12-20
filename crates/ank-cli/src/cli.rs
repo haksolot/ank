@@ -1489,16 +1489,31 @@ fn warn_if_outside_repository(inv: &Invocation, repo: &crate::repo::Repo, cwd: &
 /// parser reads. It degrades and never fails (§2) — the entities this build
 /// does understand are still worth answering with, and a corpus mid-migration
 /// is a real state rather than a broken one.
+///
+/// **Answered by the index, when the verb opens it** (TASK-af4c904627be). This
+/// used to read the head of every hot entity file here, before the verb ran:
+/// one read and about 900 bytes per hot file on every verb, 81% of `show
+/// <id>`'s read system calls at 4,573 hot files (TASK-2e2a2d0f1f97). The refresh
+/// of the index records the schema each file declares, so the answer is owed
+/// here and given by the first refresh of this corpus's index, and by
+/// [`crate::index::settle_schema_ahead`] at the end of a verb that never opened
+/// it. The warning therefore arrives during the verb and not before it, on the
+/// same stream and in the same words.
 fn warn_if_schema_ahead(inv: &Invocation, repo: &crate::repo::Repo) {
     if inv.quiet() {
         return;
     }
-    let Some(ahead) = crate::repo::schema_ahead(repo) else {
-        return;
-    };
     let style = inv.style().on_stderr();
-    let (what, next) = ahead.lines(crate::repo::released_schema());
-    warn(style, &what, &[next.as_str()], None);
+    crate::index::owe_schema_ahead(
+        &repo.ank,
+        Box::new(move |ahead: Option<crate::repo::SchemaAhead>| {
+            let Some(ahead) = ahead else {
+                return;
+            };
+            let (what, next) = ahead.lines(crate::repo::released_schema());
+            warn(style, &what, &[next.as_str()], None);
+        }),
+    );
 }
 
 /// The requirement the corpus declares and the version running, when the
@@ -1573,11 +1588,14 @@ fn startup(inv: &Invocation, cwd: &std::path::Path) -> Result<Startup> {
     }
     warn_if_outside_repository(inv, &repo, cwd);
     warn_if_schema_ahead(inv, &repo);
-    let (config, bounds) = if inv.command == "check" {
-        crate::config::load_unbounded(&repo.config_path())?
+    let loaded = if inv.command == "check" {
+        crate::config::load_unbounded(&repo.config_path())
     } else {
-        (crate::config::load(&repo.config_path())?, Vec::new())
+        crate::config::load(&repo.config_path()).map(|c| (c, Vec::new()))
     };
+    // A configuration that does not load ends the verb here, and the reader is
+    // still owed what the schema warning would have said before it.
+    let (config, bounds) = loaded.inspect_err(|_| crate::index::settle_schema_ahead(&repo.ank))?;
     warn_if_requires_ank(inv, &config);
     let (identity, identity_source) = crate::identity::resolved();
     Ok(Startup {
@@ -1779,7 +1797,11 @@ fn dispatch(
         "amend" => crate::human::amend(&inv, &s.repo, &s.config, &s.identity, out),
         "show" => crate::human::show(&inv, &s.repo, &s.config, out),
         _ => Err(not_implemented(spec)),
-    }?;
+    };
+    // Whether the verb opened the index or not, and whether it succeeded or
+    // refused: the schema-ahead warning it owes is given by now.
+    crate::index::settle_schema_ahead(&s.repo.ank);
+    let code = code?;
 
     // An act the identity's role forbids, performed all the same and said so
     // (ADR-ddbe024ca7f2). After the verb and only when it succeeded: a verb
