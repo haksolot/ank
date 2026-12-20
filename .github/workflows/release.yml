@@ -154,8 +154,51 @@ jobs:
 
       # The criterion asks for the suite on every target, not only for a build
       # that links. A binary nobody tested is not a release, it is a file.
+      #
+      # **Bounded, so a hang is a red row and not a cancelled one.** Run
+      # 50643397035 sat in this step for two hours, on one test of the
+      # integration binary that never ended, until it was cancelled by hand
+      # (TASK-44c27a5c7d03). The windows-latest step took 15 to 27 minutes in the
+      # six green runs 42226336814 to 45192192311, and the other rows less; 60
+      # is more than twice the slowest, and still ends a hang inside the job.
+      #
+      # A bound rather than ci.yml's nextest: nextest comes from mise.lock and
+      # mise from a digest pinned per runner, and ci.yml pins three runners
+      # where this matrix has five. libtest says what was still running itself:
+      # a test past 60 seconds prints `has been running for over 60 seconds`,
+      # and one that ends prints its result, so the step below names every test
+      # that said the first and never the second.
+      #
+      # **The copy is a process substitution, and never a pipe.** A pipeline
+      # ends when tee reads the end of its input, and on windows-latest a
+      # process the suite leaves running holds that input open: in rehearsal
+      # 50662014791 every suite had ended at 18:43 and `cargo test | tee` sat
+      # until the bound at 19:17. bash waits for cargo and not for a
+      # substitution, and so does the runner, which waits on the step's process
+      # rather than on its output: that is how the unpiped step always ended.
       - name: test
-        run: cargo test --locked --workspace --target ${{ matrix.target }}
+        id: test
+        timeout-minutes: 60
+        shell: bash
+        run: cargo test --locked --workspace --target ${{ matrix.target }} > >(tee "$RUNNER_TEMP/test.log") 2>&1
+
+      - name: what the test step left running
+        if: always() && (steps.test.outcome == 'failure' || steps.test.outcome == 'cancelled')
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              powershell.exe -NoProfile -NonInteractive -Command 'Get-CimInstance Win32_Process | Sort-Object CreationDate | Select-Object -Last 30 ProcessId, ParentProcessId, CreationDate, Name, CommandLine | Format-Table -Wrap -AutoSize | Out-String -Width 300' ;;
+            *) ps -eo pid,ppid,lstart,command | tail -n 30 ;;
+          esac
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0
+          log="$RUNNER_TEMP/test.lf.log"
+          tr -d '\r' < "$RUNNER_TEMP/test.log" > "$log"
+          sed -n 's/^test \(.*\) has been running for over 60 seconds$/\1/p' "$log" | while read -r name; do
+            if ! grep -qF "test $name ... " "$log"; then
+              echo "::error::still running when the step ended: $name"
+            fi
+          done
 
       # One binary, and the workspace is what makes it one: the protocol
       # surface and the watcher are libraries linked into `ank` and dispatched

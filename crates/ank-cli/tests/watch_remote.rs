@@ -418,6 +418,59 @@ impl Listener {
     }
 }
 
+impl Listener {
+    /// How many of the connections it holds are still open at the other end
+    /// once `wait` has passed: whatever a peer sent is read and discarded, and
+    /// a connection counts as closed when its stream ends or is reset.
+    ///
+    /// **Read from the socket, never from a process table**: a git still
+    /// connected here is a git still running, whoever its parent was, and on
+    /// Windows the one ank's bound killed was Git for Windows' launcher while
+    /// the git it had started stayed connected (TASK-44c27a5c7d03, probe run
+    /// 50658178922).
+    fn still_open_after(&self, wait: std::time::Duration) -> usize {
+        use std::io::Read as _;
+        let until = std::time::Instant::now() + wait;
+        let held: Vec<std::net::TcpStream> = self
+            .held
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.try_clone().unwrap())
+            .collect();
+        held.into_iter()
+            .filter(|conn| {
+                let mut buf = [0u8; 4096];
+                loop {
+                    let left = until.saturating_duration_since(std::time::Instant::now());
+                    let left = left.max(std::time::Duration::from_millis(1));
+                    let _ = conn.set_read_timeout(Some(left));
+                    match (&*conn).read(&mut buf) {
+                        Ok(0) => break false,
+                        Ok(_) => continue,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            if std::time::Instant::now() >= until {
+                                break true;
+                            }
+                        }
+                        Err(_) => break false,
+                    }
+                }
+            })
+            .count()
+    }
+
+    /// How many connections it accepted.
+    fn accepted(&self) -> usize {
+        self.held.lock().unwrap().len()
+    }
+}
+
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -465,13 +518,26 @@ fn corpus(home: &Path, dir: &Path, url: &str, before: Option<&str>) -> String {
 /// `ank watch --once` started, and waited for until it exits or `deadline`
 /// passes, looking every 20ms. Past the deadline the watcher is killed and the
 /// test fails: a run that never ends is the defect, and it must not outlive
-/// the test. Answers whether it succeeded, what it said, and how long it ran.
+/// the test. Answers whether it succeeded, what it will have said, and how
+/// long it ran.
+///
+/// **What it said is a receiver, never a join.** The watcher's standard error
+/// ends when the last process holding it does, and on Windows a git the
+/// watcher started inherits it: joined here, a git left connected to a remote
+/// the test only closes afterwards held the test and the git waiting on each
+/// other for two hours (TASK-44c27a5c7d03). The caller reads it with a bound,
+/// after asking the remote what is still connected.
 fn watch_once_within(
     home: &Path,
+    path: Option<&std::ffi::OsStr>,
     deadline: std::time::Duration,
-) -> (bool, String, std::time::Duration) {
+) -> (bool, std::sync::mpsc::Receiver<String>, std::time::Duration) {
     use std::io::Read as _;
-    let mut child = spawn(ANK, home)
+    let mut c = spawn(ANK, home);
+    if let Some(path) = path {
+        c.env("PATH", path);
+    }
+    let mut child = c
         .args(["watch", "--once"])
         .env("ANK_AGENT", SECOND)
         .current_dir(scratch::root())
@@ -481,10 +547,11 @@ fn watch_once_within(
         .spawn()
         .expect("the binary must have been built");
     let mut stderr = child.stderr.take().unwrap();
-    let reader = std::thread::spawn(move || {
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text);
-        text
+        let _ = said.send(text);
     });
     let started = std::time::Instant::now();
     let status = loop {
@@ -505,7 +572,56 @@ fn watch_once_within(
             took.as_secs()
         );
     };
-    (status.success(), reader.join().unwrap(), took)
+    (status.success(), heard, took)
+}
+
+/// A `PATH` whose `git` is a launcher that runs the real git as a child of its
+/// own instead of becoming it, as Git for Windows' `bin\\git.exe` and
+/// `cmd\\git.exe` do, so that killing the process ank spawned leaves the git
+/// doing the work running. On Windows the runner's own `git` already is one
+/// (probe run 50658178922, TASK-44c27a5c7d03) and `PATH` is left as it is;
+/// elsewhere the launcher is a shell script, and is run once before ank does,
+/// because a script written moments before it is executed can meet `ETXTBSY`
+/// while another test thread's fork still holds its write descriptor.
+fn behind_a_launcher(dir: &Path) -> Option<std::ffi::OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let git = std::env::split_paths(&path)
+            .map(|d| d.join("git"))
+            .find(|g| g.is_file())
+            .expect("git is on PATH");
+        fs::create_dir_all(dir).unwrap();
+        let launcher = dir.join("git");
+        fs::write(
+            &launcher,
+            format!("#!/bin/sh\n'{}' \"$@\"\n", git.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        for attempt in 0.. {
+            match Command::new(&launcher)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .output()
+            {
+                Ok(out) if out.status.success() => break,
+                Err(e) if e.raw_os_error() == Some(26) && attempt < 50 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                other => panic!("the git launcher could not be run: {other:?}"),
+            }
+        }
+        let mut dirs = vec![dir.to_path_buf()];
+        dirs.extend(std::env::split_paths(&path));
+        Some(std::env::join_paths(dirs).unwrap())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 #[test]
@@ -538,7 +654,26 @@ fn a_remote_that_never_answers_is_not_fetched_and_the_next_corpus_is_still_mirro
 
     // A ceiling far above any bound the watcher could declare, only so that
     // the defect fails the test instead of hanging it.
-    let (ok, stderr, took) = watch_once_within(&l.home, std::time::Duration::from_secs(60));
+    let path = behind_a_launcher(&l.base.join("launcher"));
+    let (ok, heard, took) =
+        watch_once_within(&l.home, path.as_deref(), std::time::Duration::from_secs(60));
+    // Nothing the watcher started outlives it: the git its bound stopped is
+    // gone, and so is anything that git had started. Asked of the remote
+    // before anything waits on the watcher's output, so that a git left
+    // behind fails the test here instead of holding it (TASK-44c27a5c7d03).
+    assert!(
+        silent.accepted() > 0,
+        "no git ever reached the silent remote"
+    );
+    let open = silent.still_open_after(std::time::Duration::from_secs(5));
+    assert_eq!(
+        open, 0,
+        "ank watch --once exited and left {open} connection(s) to the remote that never answers \
+         open 5s later: a git it started is still running"
+    );
+    let stderr = heard
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("ank watch --once exited and its standard error is still open 5s later");
     drop(silent);
     assert!(ok, "ank watch --once: {stderr}");
     let line = stderr
