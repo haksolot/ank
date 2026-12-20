@@ -547,7 +547,7 @@ fn the_page_fits_the_budget_and_announces_the_cut_with_the_total() {
     ok(&dir, &["config", "context_budget", "600"]);
     let page = ok(&dir, &["recall", "quince", "--limit", "12"]);
     let cards = page.lines().filter(|l| l.starts_with("TASK-")).count();
-    assert!(cards >= 1 && cards < 12, "{page}");
+    assert!((1..12).contains(&cards), "{page}");
     assert!(
         page.contains(&format!("+{} more of 12", 12 - cards)),
         "a cut is announced with the total: {page}"
