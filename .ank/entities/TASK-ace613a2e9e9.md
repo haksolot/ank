@@ -1,0 +1,27 @@
+---
+id: TASK-ace613a2e9e9
+type: task
+slug: ank-recall-task-lists-the-log-entries-of-other-t
+title: ank recall --task lists the log entries of other tasks whose scope meets the task's, archived ones included, as information
+created: 2026-12-20T13:08:59Z
+author: ZeDKouill3@claude
+status: open
+scope:
+  - crates/ank-cli/src/index.rs
+  - crates/ank-cli/src/commands.rs
+  - crates/ank-cli/src/human.rs
+  - crates/ank-contract/src/verbs.rs
+  - crates/ank-cli/tests/**
+blocked_by: [TASK-a510c7672b73, TASK-8f92c1fc9a86]
+done_criteria: |
+  ank recall --task <id> prints, after the ranked cards and after RELATED, a section LOGS IN THIS SCOPE: the log entries about another task, whatever that task's status, whose scope meets the scope of task <id> by the rule ank context applies to an ADR's scope; at most 5, most recent first with the identifier breaking ties; each card gives the log id, the task it is about with that task's status, the log's title and an excerpt. --json carries the same under scoped_logs, with binding: false on every row. The section appears only with --task, which is what gives it a scope. It reads the archive without --all, unlike the ranked rows, and deliberately: ank done archives a task's log entries at the close, so the findings of every finished task sit in the archive, and without it the section would show only the logs of unfinished work. Scope meeting is a filter, like --scope, and not a link: the section follows no link, so ADR-62243a3a8ab5's rule that recall follows only links somebody wrote is untouched; it selects by the scopes people wrote, with the rule context applies to ADRs. Not listed: the task's own entries, which ank log <id> serves, and the entries the binary writes with nobody's words in them, the creation record and the done record with its proof; a release keeps its place, since its reason is somebody's. A log entry never enters the ranked rows because of this section. The page fits context_budget and announces a cut with the total. Tests through the binary: task A with scope x/** logs a finding and is done, so its entries are archived; task B, claimed on x/y.rs, whose title and criterion share no word with that log, sees it under LOGS IN THIS SCOPE with A's status; a closed task's log in the same scope appears with status closed; a log of a task in a disjoint scope does not appear; B's own entries and A's creation and done records do not appear; with six qualifying entries five are listed, the same five on two runs; the count of refs under refs/ank/ and the bytes of every file under .ank/entities and .ank/archive are identical before and after; B's claim hashes are identical before and after.
+criteria_by: creator
+verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
+method: tdd
+schema: 4
+version: 1
+---
+
+Proposed on #894 and agreed there. The gap: a task claimed on a scope another task already worked sees nothing of that task's ank log entries unless its agent guesses their words, and ank done archives those entries at the close, where recall reads only under --all.
+
+Measured on TASK-98ee69819055 (#896): its four entries moved to .ank/archive/entities/ at ank done; two of the five entries it ends with were written by the binary itself, the creation record and the done record with its proof, which is why they are left out, or they would fill a section capped at 5.
