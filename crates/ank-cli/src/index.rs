@@ -1595,8 +1595,8 @@ impl Index {
     }
 
     /// Records the instant of the write that just committed, **read off
-    /// `index.db` itself** and so off the clock of the filesystem the corpus is
-    /// on, never off the wall clock of this process (ADR-1556aaffe0c5).
+    /// `index.db` and its WAL** and so off the clock of the filesystem the
+    /// corpus is on, never off the wall clock of this process (ADR-1556aaffe0c5).
     ///
     /// Recording it is itself a write, which moves the file's mtime past the
     /// value recorded. That is the safe direction: an earlier last write makes
@@ -1608,7 +1608,20 @@ impl Index {
         let Some(db) = &self.db else {
             return;
         };
-        let Some(at) = std::fs::metadata(db).ok().and_then(|md| mtime_ns(&md)) else {
+        // **The WAL is where a commit lands** (TASK-8d3c3b6286b4): in WAL
+        // mode `index.db` itself is written only by a checkpoint, so its mtime
+        // is wherever the last one left it, which was measured ten seconds
+        // behind the commit that had just restatted a touched file. Recorded
+        // as the last write, that left the file never strictly older than it,
+        // hashed by every verb after and never written again to move the
+        // clock. The later of the two files is the instant of this write.
+        let mut wal = db.clone().into_os_string();
+        wal.push("-wal");
+        let Some(at) = [db.as_os_str(), wal.as_os_str()]
+            .into_iter()
+            .filter_map(|f| std::fs::metadata(f).ok().and_then(|md| mtime_ns(&md)))
+            .max()
+        else {
             return;
         };
         let _ = self.conn.execute(
@@ -4024,7 +4037,8 @@ mod tests {
 
     /// The row of a file carries its mtime, size and inode beside its hash, and
     /// `meta` the instant of the index's last write, read off the same
-    /// filesystem as the files: the mtime of `index.db` itself.
+    /// filesystem as the files: the mtime of `index.db` or of its WAL, the
+    /// later, since in WAL mode the commit lands in the WAL (TASK-8d3c3b6286b4).
     #[test]
     fn the_index_records_each_files_stat_and_its_own_last_write() {
         let t = Temp::new();
@@ -4058,9 +4072,17 @@ mod tests {
             written > mtime.unwrap(),
             "{written} is not after the file it indexed"
         );
+        let mut wal = t.db().into_os_string();
+        wal.push("-wal");
+        let wal = std::path::PathBuf::from(wal);
+        let latest = if wal.exists() {
+            mtime_ns(&t.db()).max(mtime_ns(&wal))
+        } else {
+            mtime_ns(&t.db())
+        };
         assert!(
-            written <= mtime_ns(&t.db()),
-            "{written} is later than index.db was last written"
+            written <= latest,
+            "{written} is later than index.db and its WAL were last written"
         );
     }
 

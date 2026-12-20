@@ -26097,6 +26097,88 @@ fn a_same_size_rewrite_is_reindexed_after_the_last_write_and_check_still_reads_i
     );
 }
 
+/// The instant of the index's last write as the index recorded it, in
+/// nanoseconds since the epoch, read off the file the way a reader would.
+fn recorded_last_write(r: &Repo) -> i64 {
+    let db = rusqlite::Connection::open(index_file::path(&r.0.join(".ank"))).unwrap();
+    db.query_row(
+        "SELECT value FROM meta WHERE key = 'last_write'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .unwrap()
+    .parse()
+    .unwrap()
+}
+
+/// **A file whose stat moved but whose bytes did not is hashed once**, by the
+/// first verb after it, and never again (TASK-8d3c3b6286b4).
+///
+/// The first verb finds the content unchanged and records the new stat, which
+/// is a write, and the instant it records as the index's last write has to be
+/// that write's: the commit lands in the WAL, and `index.db`'s own mtime, which
+/// is what was read, stays wherever the last checkpoint left it, behind the
+/// touch. The file was then never strictly older than the last write, and each
+/// verb after it hashed it again and wrote nothing that could move the clock.
+/// The same for git putting identical bytes back. And the window ADR-1556
+/// keeps is not widened: a same-size rewrite dated exactly at the recorded
+/// last write is read on the next verb.
+#[test]
+fn a_file_whose_stat_moved_but_not_its_bytes_is_hashed_by_one_verb_only() {
+    let r = Repo::new();
+    const ID: &str = "TASK-00000000c33c";
+    let rel = format!(".ank/entities/{ID}.md");
+    let file = r.0.join(&rel);
+    for i in 0..5 {
+        r.seed_task_titled(&format!("TASK-0000000{i:05x}"), &format!("Task {i}"));
+    }
+    r.seed_task_titled(ID, "Alpha task");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "corpus"]);
+    for entry in std::fs::read_dir(r.0.join(".ank/entities")).unwrap() {
+        set_mtime(&entry.unwrap().path(), two_hours_ago());
+    }
+    let total = |lines: &[BTreeMap<String, u64>]| hashed(lines).iter().sum::<u64>();
+    let settle = || {
+        let (out, _) = refreshes(&r, &["find", "--json"]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        let (out, warm) = refreshes(&r, &["find", "--json"]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        assert_eq!(total(&warm), 0, "the corpus is warm: {warm:?}");
+    };
+    let once_then_never = |how: &str| {
+        let mut counts = Vec::new();
+        for _ in 0..4 {
+            let (out, lines) = refreshes(&r, &["status"]);
+            assert_eq!(code(&out), 0, "{how}: {}", stderr(&out));
+            assert!(!lines.is_empty(), "{how}: status reported no refresh");
+            counts.push(total(&lines));
+        }
+        assert_eq!(counts, [1, 0, 0, 0], "{how}: files hashed per verb");
+    };
+    settle();
+
+    set_mtime(&file, std::time::SystemTime::now());
+    once_then_never("touch");
+
+    std::fs::remove_file(&file).unwrap();
+    r.git(&["checkout", "--", &rel]);
+    once_then_never("git checkout of identical bytes");
+
+    // The racy rule still holds at the recorded instant itself.
+    let at = recorded_last_write(&r);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replacen("Alpha task", "Bravo task", 1)).unwrap();
+    set_mtime(
+        &file,
+        std::time::UNIX_EPOCH + std::time::Duration::from_nanos(at as u64),
+    );
+    let (out, racy) = refreshes(&r, &["find", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(total(&racy), 1, "{racy:?}");
+    assert!(stdout(&out).contains("Bravo task"), "{}", stdout(&out));
+}
+
 /// **A file whose size or inode changed is hashed**, through the binary, with
 /// the mtime put back each time so that only the field under test moved.
 #[test]
