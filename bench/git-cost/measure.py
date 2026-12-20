@@ -251,6 +251,7 @@ sys.path.insert(0, {here!r})
 from measure import run_accounted
 
 fed = {{"n": 0, "head": b""}}
+HEAD = 1 << 20  # the stdin kept per git, enough for every object a verb names
 r, w = os.pipe()
 
 def feed():
@@ -261,8 +262,8 @@ def feed():
             if not chunk:
                 break
             fed["n"] += len(chunk)
-            if len(fed["head"]) < 4096:
-                fed["head"] += chunk[: 4096 - len(fed["head"])]
+            if len(fed["head"]) < HEAD:
+                fed["head"] += chunk[: HEAD - len(fed["head"])]
             os.write(w, chunk)
     except OSError:
         pass
