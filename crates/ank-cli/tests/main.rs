@@ -78,6 +78,7 @@ mod recall_links;
 mod ref_record_compat;
 mod refusal_json;
 mod reject;
+mod release_counts;
 mod release_rows;
 mod remote_without_claim;
 mod renewal_noop;

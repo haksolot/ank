@@ -134,6 +134,28 @@ pub struct Watched {
 pub struct Declaration {
     pub fetch: Duration,
     pub watch: Vec<Watched>,
+    /// The entries the file declares that do not resolve today, in the order
+    /// the file is read, each with the reason (ADR-b98049498b56).
+    pub skipped: Vec<Skipped>,
+}
+
+/// One checkout the reader declared that does not resolve: gone from disk,
+/// carrying no `.ank/`, or no longer the repository its key names.
+///
+/// **Named, never removed.** The entry stays in `watch.yml` as the reader wrote
+/// it; this is what the watcher says about it at start and at each re-read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub identity: String,
+    pub root: PathBuf,
+    /// Why, in a sentence that names the path.
+    pub why: String,
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "skipped {}: {}", self.identity, self.why)
+    }
 }
 
 /// Where this reader's declarations live, or `None` where the environment names
@@ -181,10 +203,10 @@ fn is_identity(key: &str) -> bool {
 
 /// What the reader declared, resolved against the filesystem and against git.
 ///
-/// Every refusal below is a refusal to *start*. A watcher that started on a
-/// declaration it could not honour would be warming nothing while reporting
-/// that it watches something, and the reader would find out when a listing was
-/// slow rather than when the file was wrong.
+/// Every refusal below is about the file as a whole: one that does not parse,
+/// a schema this build does not read, a key that is not an identity. A checkout
+/// that no longer resolves is not one of them: it lands in
+/// [`Declaration::skipped`] and the rest is watched (ADR-b98049498b56).
 pub fn resolve(
     text: &str,
     path: &Path,
@@ -285,6 +307,7 @@ fn resolve_watch(
     }
 
     let mut watched = Vec::new();
+    let mut skipped = Vec::new();
     for (key, trees) in &doc.watch {
         // **A key that is not an identity is refused by name.** The mistake
         // this catches is the one ADR-96174f1ac2b7 names: a slug, a remote URL
@@ -314,61 +337,76 @@ fn resolve_watch(
         let mut roots: Vec<PathBuf> = Vec::new();
         for raw in declared {
             let root = PathBuf::from(raw);
-            // **No search, in either direction.** The walk up that `ank`
-            // performs from a working directory is a resolution the caller
-            // asked for; here the reader named a directory, and a directory
-            // that carries no corpus is a declaration to correct rather than a
-            // starting point for a hunt.
-            if !root.join(ANK_DIR).is_dir() {
-                return Err(Fail::new(
-                    ExitCode::Environment,
-                    format!("{raw} carries no {ANK_DIR}/, and nothing looks for one elsewhere"),
-                )
-                .with_hint(format!(
-                    "name the directory that contains {ANK_DIR}/, or ank init {raw}"
-                )));
-            }
-            // **The key is checked against the repository, not trusted.** This
-            // is what makes "keyed on the identity" a property rather than a
-            // label: without it, two checkouts of two different repositories
-            // filed under one key would be reported as one corpus, which is
-            // precisely the confusion a path key produces and this key exists
-            // to remove.
-            match identity_of(&root) {
-                Some(found) if found == *key => {}
-                Some(found) => {
-                    return Err(Fail::new(
-                        ExitCode::Environment,
-                        format!("{raw} is repository {found}, declared under {key}"),
-                    )
-                    .with_hint("file a checkout under its own root commit, or correct the key"));
-                }
+            // **An entry that no longer resolves is skipped and named, never
+            // refused whole** (ADR-b98049498b56). `ank init` declares every
+            // scratch clone it runs in, so a deleted clone is the ordinary
+            // fate of an entry, and one of them must not cost the reader every
+            // other corpus. Nothing removes it from the file either: a disk
+            // unmounted for a moment would lose a declaration.
+            match unresolved(raw, &root, key, identity_of) {
+                Some(why) => skipped.push(Skipped {
+                    identity: key.clone(),
+                    root,
+                    why,
+                }),
                 None => {
-                    return Err(Fail::new(
-                        ExitCode::Environment,
-                        format!("{raw} has no root commit, so it has no identity to be keyed on"),
-                    )
-                    .with_hint(
-                        "a repository with no history cannot be keyed: commit, or drop the entry",
-                    ));
+                    if !roots
+                        .iter()
+                        .any(|r: &PathBuf| same_dir(r.as_path(), root.as_path()))
+                    {
+                        roots.push(root);
+                    }
                 }
-            }
-            if !roots
-                .iter()
-                .any(|r: &PathBuf| same_dir(r.as_path(), root.as_path()))
-            {
-                roots.push(root);
             }
         }
-        watched.push(Watched {
-            identity: key.clone(),
-            roots,
-        });
+        if !roots.is_empty() {
+            watched.push(Watched {
+                identity: key.clone(),
+                roots,
+            });
+        }
     }
     Ok(Declaration {
         fetch,
         watch: watched,
+        skipped,
     })
+}
+
+/// Why the checkout `raw` declared under `key` does not resolve, or `None`
+/// where it does.
+///
+/// **No search, in either direction.** The walk up that `ank` performs from a
+/// working directory is a resolution the caller asked for; here the reader
+/// named a directory, and a directory that carries no corpus is a declaration
+/// to correct rather than a starting point for a hunt.
+///
+/// **The key is checked against the repository, not trusted.** This is what
+/// makes "keyed on the identity" a property rather than a label: without it,
+/// two checkouts of two different repositories filed under one key would be
+/// reported as one corpus, which is precisely the confusion a path key
+/// produces and this key exists to remove.
+fn unresolved(
+    raw: &str,
+    root: &Path,
+    key: &str,
+    identity_of: &dyn Fn(&Path) -> Option<String>,
+) -> Option<String> {
+    if !root.exists() {
+        return Some(format!("{raw} does not exist"));
+    }
+    if !root.join(ANK_DIR).is_dir() {
+        return Some(format!(
+            "{raw} carries no {ANK_DIR}/, and nothing looks for one elsewhere"
+        ));
+    }
+    match identity_of(root) {
+        Some(found) if found == key => None,
+        Some(found) => Some(format!("{raw} is repository {found}, declared under {key}")),
+        None => Some(format!(
+            "{raw} has no root commit, so it has no identity to be keyed on"
+        )),
+    }
 }
 
 /// Whether two paths name one directory, asked of the filesystem rather than of
@@ -421,6 +459,10 @@ pub fn add(
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let path = root.display().to_string();
     let value = scalar(&path);
+    // Held from the read to the rename, and dropped with this function: two
+    // inits at one moment each add to the file the other wrote, rather than
+    // both editing the one they found and the second rename erasing the first.
+    let _held = hold(file)?;
     let existing = match std::fs::read_to_string(file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -431,6 +473,7 @@ pub fn add(
             ))
         }
     };
+    gate::inside();
     let written = match existing {
         None => format!("schema: {SUPPORTED_SCHEMA}\nwatch:\n  {identity}: {value}\n"),
         Some(text) => {
@@ -633,6 +676,52 @@ fn rewritten(doc: &WatchFileDoc, identity: &str, path: &str) -> String {
     out
 }
 
+/// Takes the declaration for this process, waiting while another holds it.
+///
+/// **Beside `watch.yml` and never on it**, because [`write`] replaces that file
+/// by a rename: a lock on the old inode would be held on a file nobody reads
+/// any more, and the next writer would open the new one and take its lock at
+/// once.
+///
+/// **`std::fs::File::lock`**, which is `flock` on Linux and macOS and
+/// `LockFileEx` on Windows: an advisory whole-file lock every platform ank
+/// ships to has, taken by the OS on the open file and released by the OS when
+/// the holder exits, killed included, so a crashed `init` never leaves a stale
+/// lock behind it the way a lock *file* created and deleted would. The file
+/// stays where it is and holds nothing; only the lock on it means anything.
+///
+/// A filesystem that has no locks at all (`Unsupported`) is declared on
+/// without one, as before this existed, rather than refusing every init on it.
+fn hold(file: &Path) -> Result<Option<std::fs::File>> {
+    let failed =
+        |e: std::io::Error| Fail::new(ExitCode::Environment, format!("{}: {e}", file.display()));
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file.with_file_name(format!("{WATCH_FILE}.lock")))
+        .map_err(failed)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            gate::blocked();
+            match lock.lock() {
+                Ok(()) => Ok(Some(lock)),
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+                Err(e) => Err(failed(e)),
+            }
+        }
+        Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            Ok(None)
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
+    }
+}
+
 /// Replaces the file in one rename, so a watcher re-reading it never sees half
 /// of it.
 fn write(file: &Path, text: &str) -> Result<()> {
@@ -647,6 +736,48 @@ fn write(file: &Path, text: &str) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         failed(e)
     })
+}
+
+/// The instrument the tests through the binary arrange a race with
+/// ([`ank_contract::env::ANK_WATCH_DECLARE_GATE`]), and nothing when it is
+/// unset.
+///
+/// **A gate, never a delay.** A sleep inside the window would make an overlap
+/// likely and prove nothing on the run it missed; this holds each process at a
+/// named point until the test says go, so the test decides the interleaving
+/// and reads which point every process reached.
+mod gate {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// How long a gated process waits for its go before going on alone: only
+    /// a test that died without killing what it started is ever this late.
+    const ABANDONED: Duration = Duration::from_secs(120);
+
+    fn marker(what: &str) -> Option<PathBuf> {
+        let dir = std::env::var_os(ank_contract::env::ANK_WATCH_DECLARE_GATE)?;
+        Some(PathBuf::from(dir).join(format!("{}.{what}", std::process::id())))
+    }
+
+    /// Marks that another process holds the declaration and this one waits.
+    pub(super) fn blocked() {
+        if let Some(m) = marker("blocked") {
+            let _ = std::fs::write(m, "");
+        }
+    }
+
+    /// Marks that the file has been read and is about to be written back, and
+    /// waits for the test's go.
+    pub(super) fn inside() {
+        let (Some(read), Some(go)) = (marker("read"), marker("go")) else {
+            return;
+        };
+        let _ = std::fs::write(read, "");
+        let since = Instant::now();
+        while !go.exists() && since.elapsed() < ABANDONED {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[cfg(test)]

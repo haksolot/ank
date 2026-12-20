@@ -27,7 +27,7 @@ it, with the exact line that repairs each literal, when you hand it a version th
 tree does not carry:
 
     $ bash .github/scripts/check-version.sh 0.8.1
-    version 0.8.1 disagrees with 10 of 10 version literals
+    version 0.8.1 disagrees with 12 of 12 version literals
     ...
     repair every line above, then move the tag:
       crates/ank-cli/Cargo.toml: version = "0.8.1"
@@ -35,13 +35,13 @@ tree does not carry:
       npm pkg set version=0.8.1 --prefix npm/ank
     ...
 
-and answers `version 0.8.1 agrees with all 10 version literals` once they are
+and answers `version 0.8.1 agrees with all 12 version literals` once they are
 bumped. Run it before you tag. The bump lands like any change, by pull request,
 and `Cargo.lock` follows the two manifests on the next build.
 
 The same script runs on every pull request against fixture trees, as the
-`version check` job, so a bump that touched six of the seven files is red on the
-branch that made it and not on the tag ([CI jobs and required
+`version check` job, so a bump that touched seven of the eight files is red on
+the branch that made it and not on the tag ([CI jobs and required
 checks](ci-jobs.md)).
 
 ## Rehearse with a dispatch

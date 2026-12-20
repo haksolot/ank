@@ -64,13 +64,18 @@ turns both off: CI, containers, and this repository's own test suite (through
 
 **A running watcher re-reads it.** When the file's bytes change, the watcher
 reads it again and watches what it now says, so a corpus `init` just declared
-is warmed straight away. If an edit leaves a declaration that fails to resolve,
-the watcher says so once on stderr and keeps watching the last one that
-resolved. A key that
-is not a root commit is refused by name, a checkout filed under another
-repository's identity is refused with both identities, and a directory carrying
-no `.ank/` is refused rather than searched around: `ank watch --list` prints
-what would be watched without watching anything, and `ank watch --where` prints
+is warmed straight away. If an edit leaves a file that fails to parse, the
+watcher says so once on stderr and keeps watching the last declaration it read.
+A key that is not a root commit is refused by name.
+
+**An entry that no longer resolves is skipped and named** (ADR-b98049498b56).
+A checkout deleted from disk, a directory carrying no `.ank/`, and a checkout
+filed under another repository's identity each print one `skipped` line, with
+the path and the reason, at start and at each re-read, and the other entries are
+watched. The entry stays in `watch.yml` as you wrote it: delete the line
+yourself once the checkout is gone for good. When no entry resolves at all, the
+watcher refuses to start. `ank watch --list` prints what would be watched, and
+what is skipped, without watching anything, and `ank watch --where` prints
 where the declaration is read from.
 
 **The only things it writes into a repository are that repository's own
