@@ -5,7 +5,7 @@ slug: no-read-verb-reads-every-hot-entity-file-at-star
 title: "No read verb reads every hot entity file at startup: the schema-ahead warning is answered from the index"
 created: 2026-12-20T17:45:26Z
 author: haksolot@vmi3223161
-status: in_progress
+status: done
 scope:
   - crates/ank-cli/src/cli.rs
   - crates/ank-cli/src/repo.rs
@@ -17,8 +17,57 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
+proof:
+  - type: test
+    ref: local/e3b0c44298fc@f9c6bef
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: fmt-check@695ca51e4ab9
+    via: verifier
+  - type: test
+    ref: local/22dc473091cf@66be396
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: test-ank-core@835b758e7ce5
+    via: verifier
+    reused: local
+    by: claude-code/opus-5.5+task-2e2a-index-cost
+  - type: test
+    ref: local/c9059fd8109a@66be396
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: test-ank-contract@0af4f641583a
+    via: verifier
+    reused: local
+    by: claude-code/opus-5.5+task-2e2a-index-cost
+  - type: test
+    ref: local/10d2364df640@66be396
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: test-ank-daemon@5bd3959f3ef9
+    via: verifier
+    reused: local
+    by: claude-code/opus-5.5+task-2e2a-index-cost
+  - type: test
+    ref: local/83a23145474b@f9c6bef
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: test-ank-mcp@9352d5d025bc
+    via: verifier
+  - type: test
+    ref: local/e3f3508b4190@f9c6bef
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: test-ank-tui@d5ab50cd6075
+    via: verifier
+  - type: test
+    ref: local/4a2485b89b13@f9c6bef
+    tree: scope/627fc6539b85
+    criteria: 19d501b628e8
+    verifier: test-ank-cli@f3a5da7d2d74
+    via: verifier
 schema: 4
-version: 2
+version: 3
 ---
 
 Candidate 1 of TASK-2e2a2d0f1f97's log (LOG-b16d2ad378e7), the largest lever on Sean's priority: reading one named entity should not cost a read per entity. The stat walk stays; that is a separate task.
