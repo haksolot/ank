@@ -5,7 +5,7 @@ slug: ank-update-delegates-to-brew-and-scoop-and-names
 title: ank update delegates to brew and scoop, and names the command under nix and inside the npm package
 created: 2026-12-20T16:48:38Z
 author: haksolot@vmi3223161
-status: open
+status: done
 scope:
   - crates/ank-cli/src/update.rs
   - crates/ank-cli/tests/update.rs
@@ -16,8 +16,51 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
+proof:
+  - type: test
+    ref: local/e3b0c44298fc@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: fmt-check@695ca51e4ab9
+    via: verifier
+  - type: test
+    ref: local/7e0a8fc1f1bd@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: test-ank-core@835b758e7ce5
+    via: verifier
+  - type: test
+    ref: local/83f42090adeb@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: test-ank-contract@0af4f641583a
+    via: verifier
+  - type: test
+    ref: local/e40707347516@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: test-ank-daemon@5bd3959f3ef9
+    via: verifier
+  - type: test
+    ref: local/5b594d53feb1@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: test-ank-mcp@9352d5d025bc
+    via: verifier
+  - type: test
+    ref: local/5dd50193b819@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: test-ank-tui@d5ab50cd6075
+    via: verifier
+  - type: test
+    ref: local/a3b8324f8907@1aa1e51
+    tree: scope/27de5b58b2b6
+    criteria: a8bddcfbfdb7
+    verifier: test-ank-cli@f3a5da7d2d74
+    via: verifier
 schema: 4
-version: 2
+version: 4
 ---
 
 Implements ADR-35a57bfe4cde, which supersedes ADR-64f32c74a0f9: land it after Sean ratifies that ADR. Its npm clause is what the last npm release ships (see the retirement task).

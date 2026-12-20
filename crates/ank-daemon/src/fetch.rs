@@ -159,7 +159,8 @@ pub fn mirror(root: &Path, remote: &str) -> Result<Fetched, String> {
         return Ok(Fetched::NoRemote);
     }
     let spec = format!("+{CLAIMS}*:{}claims/*", tracking(remote));
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .args([
             "fetch",
             "--quiet",
@@ -175,9 +176,10 @@ pub fn mirror(root: &Path, remote: &str) -> Result<Fetched, String> {
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git fetch: {e}"))?;
+        .stderr(Stdio::piped());
+    tree::own_group(&mut command);
+    let mut child = command.spawn().map_err(|e| format!("git fetch: {e}"))?;
+    let tree = tree::Tree::around(&child);
     // Read on a thread of its own, so a git with a lot to say never blocks on
     // a full pipe while this side waits for it to exit. Joined only once git
     // has exited: after a kill, whatever git started may still hold the pipe,
@@ -194,8 +196,7 @@ pub fn mirror(root: &Path, remote: &str) -> Result<Fetched, String> {
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < BOUND => std::thread::sleep(LOOK),
             Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                tree.kill(&mut child);
                 return Err(format!(
                     "not fetched, {remote} gave no answer within {}s",
                     BOUND.as_secs()
@@ -215,6 +216,152 @@ pub fn mirror(root: &Path, remote: &str) -> Result<Fetched, String> {
             .find(|l| !l.is_empty())
             .unwrap_or("no reason given")
     ))
+}
+
+/// Everything one fetch started, so that the bound stops all of it.
+///
+/// **Killing the process spawned is not killing the fetch.** On Windows the
+/// `git` found on `PATH` is Git for Windows' launcher, `bin\\git.exe` or
+/// `cmd\\git.exe`, which runs the real git as a child of its own: the kill at
+/// [`BOUND`] took the launcher, and the git doing the fetch stayed connected to
+/// the remote that never answered and kept the standard error ank had
+/// inherited, which every inheritable handle on Windows passes down. The
+/// stalled-remote test joined that pipe before closing its listener and waited
+/// for two hours (TASK-44c27a5c7d03, probe run 50658178922). Any launcher that
+/// does not `exec` does the same on Unix.
+///
+/// So the fetch is a tree and is stopped as one, as a verifier is
+/// (TASK-35b2c8095410): on Unix git leads a process group of its own, and the
+/// group is sent `SIGKILL`; on Windows git is held in a job object from the
+/// moment it is spawned, and the job is terminated. A process joins its
+/// creator's job when it is created, so the job reaches the real git whatever
+/// becomes of the launcher; the instant between the spawn and the assignment
+/// is far shorter than a launcher takes to load before it can create anything.
+///
+/// **Two `unsafe` blocks, and why they are worth them.** The standard library
+/// signals no process group and states no job object, and this crate takes no
+/// dependency the tree did not already carry, nor spawns anything but `git`
+/// and the binary it was handed (`tests/dependencies.rs`). `kill(2)` is libc's
+/// and the job calls are kernel32's, both already linked by std, on a pid or a
+/// handle this module owns or borrows for the duration of the call.
+mod tree {
+    use std::process::{Child, Command};
+
+    /// Makes the command lead a process group of its own on Unix, so that
+    /// [`Tree::kill`] can reach everything it starts. Nothing on Windows, where
+    /// the job does that.
+    pub fn own_group(command: &mut Command) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(not(unix))]
+        let _ = command;
+    }
+
+    pub struct Tree {
+        #[cfg(windows)]
+        job: Option<job::Job>,
+    }
+
+    impl Tree {
+        /// What reaches every process `child` starts from now on.
+        pub fn around(child: &Child) -> Tree {
+            #[cfg(windows)]
+            {
+                Tree {
+                    job: job::Job::around(child),
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = child;
+                Tree {}
+            }
+        }
+
+        /// Kills `child` and everything it started, then reaps `child`.
+        pub fn kill(self, child: &mut Child) {
+            #[cfg(unix)]
+            {
+                extern "C" {
+                    fn kill(pid: i32, signal: i32) -> i32;
+                }
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    // SAFETY: `pid` leads the group `own_group` gave it, and
+                    // `child` is not yet reaped, so the group cannot have been
+                    // recycled; 9 is SIGKILL on every Unix.
+                    unsafe {
+                        kill(-pid, 9);
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                if let Some(job) = &self.job {
+                    job.terminate();
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    mod job {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
+            fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+            fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+
+        pub struct Job(*mut c_void);
+
+        impl Job {
+            /// A new job holding `child`, or `None` when either call fails.
+            pub fn around(child: &std::process::Child) -> Option<Job> {
+                // SAFETY: both pointers may be null, which asks for an unnamed
+                // job with default security; a null return is a failure and is
+                // never used as a handle.
+                let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+                if handle.is_null() {
+                    return None;
+                }
+                let job = Job(handle);
+                // SAFETY: `job.0` is the handle just created and owned here,
+                // and the process handle is `child`'s, valid while it is
+                // borrowed.
+                let assigned =
+                    unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle().cast()) } != 0;
+                assigned.then_some(job)
+            }
+
+            /// Terminates every process in the job.
+            pub fn terminate(&self) {
+                // SAFETY: `self.0` is a job handle this value owns and has not
+                // closed.
+                unsafe {
+                    TerminateJobObject(self.0, 1);
+                }
+            }
+        }
+
+        impl Drop for Job {
+            fn drop(&mut self) {
+                // SAFETY: the handle is owned by this value and closed only
+                // here.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
 }
 
 /// What the mirror of `remote` holds right now: every tracking ref with the

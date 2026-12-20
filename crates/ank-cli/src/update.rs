@@ -168,12 +168,24 @@ fn installer_url(version: Version, file: &str) -> String {
 /// The npm package, whose tree holds the platform binary on a global install.
 const NPM_PACKAGE: &str = "@haksolot/ank";
 
+/// The Homebrew formula, by the tap this repository is added as.
+const BREW_FORMULA: &str = "haksolot/ank/ank";
+
 /// The route that placed a binary, and so the one that replaces it
 /// (ADR-35a57bfe4cde).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Route {
-    /// Inside the npm package's tree: npm owns the file, and replacing it
-    /// underneath would leave npm's record wrong.
+    /// A keg under a Homebrew prefix's `Cellar`: brew owns it, and `installed`
+    /// is `<prefix>/opt/ank/...`, where the binary brew upgrades to is found
+    /// again, the keg it runs from being the old version's.
+    Homebrew { installed: PathBuf },
+    /// A version directory under a Scoop root's `apps`: scoop owns it, and
+    /// `installed` is the same file under `apps/ank/current`.
+    Scoop { installed: PathBuf },
+    /// A path in the Nix store, which is immutable: nothing is installed here.
+    Nix,
+    /// Inside the npm package's tree, which no release is published to any
+    /// more: nothing is installed here either.
     Npm,
     /// Any other released binary: the installer for this platform, told the
     /// directory the running executable is in.
@@ -205,23 +217,110 @@ fn under_cargo_target(exe: &Path) -> bool {
     })
 }
 
-/// The route that placed `exe`: npm when a `node_modules/@haksolot/ank`
-/// directory holds it, the installer otherwise. Read from where the file is,
-/// because that is where npm put it (npm/ank/bin/wrapper.js resolves the
-/// platform binary out of the package's own tree).
+/// The route that placed `exe`, read from where the file is, since that is
+/// where the route put it, and never by asking a package manager: no process
+/// is started to decide.
+///
+/// Homebrew by `Cellar/ank/<version>/` (an `opt` link, not the keg, is where
+/// the next version is found); Scoop by `apps/ank/<version>/`, compared without
+/// case as Windows compares; Nix by `nix/store/`; npm by a
+/// `node_modules/@haksolot/ank` directory holding it (npm/ank/bin/wrapper.js
+/// resolves the platform binary out of the package's own tree). The installer
+/// otherwise.
 fn route_of(exe: &Path) -> Route {
     let parts: Vec<String> = exe
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_string())
         .collect();
     let (scope, name) = NPM_PACKAGE.split_once('/').expect("a scoped package");
-    let npm = parts
+    if parts
         .windows(3)
-        .any(|w| w[0] == "node_modules" && w[1] == scope && w[2] == name);
-    if npm {
-        Route::Npm
-    } else {
-        Route::Installer
+        .any(|w| w[0] == "node_modules" && w[1] == scope && w[2] == name)
+    {
+        return Route::Npm;
+    }
+    if parts.windows(2).any(|w| w[0] == "nix" && w[1] == "store") {
+        return Route::Nix;
+    }
+    // The component that names the version, and the path above `Cellar` or
+    // `apps` and below the version, rebuilt around the stable name.
+    let rebuild = |at: usize, stable: &[&str]| -> Option<PathBuf> {
+        if at + 3 >= parts.len() {
+            return None;
+        }
+        let mut path: PathBuf = exe.components().take(at).collect();
+        path.extend(stable);
+        path.extend(exe.components().skip(at + 3));
+        Some(path)
+    };
+    if let Some(at) = parts
+        .windows(2)
+        .position(|w| w[0] == "Cellar" && w[1] == "ank")
+    {
+        if let Some(installed) = rebuild(at, &["opt", "ank"]) {
+            return Route::Homebrew { installed };
+        }
+    }
+    if let Some(at) = parts
+        .windows(2)
+        .position(|w| w[0].eq_ignore_ascii_case("apps") && w[1].eq_ignore_ascii_case("ank"))
+    {
+        let apps = parts[at].as_str();
+        let ank = parts[at + 1].as_str();
+        if let Some(installed) = rebuild(at, &[apps, ank, "current"]) {
+            return Route::Scoop { installed };
+        }
+    }
+    Route::Installer
+}
+
+/// The route of the running executable, read from the path it resolves to: a
+/// Homebrew or Nix profile reaches the binary through a link, which some
+/// platforms report as the running executable.
+fn route_of_running(exe: &Path) -> Route {
+    match route_of(exe) {
+        Route::Installer => std::fs::canonicalize(exe)
+            .map(|real| route_of(&real))
+            .unwrap_or(Route::Installer),
+        route => route,
+    }
+}
+
+/// The refusal on a route where `update` installs nothing: a binary in the Nix
+/// store, or one inside the npm package.
+fn refused_route(exe: &Path, route: &Route) -> Option<CliError> {
+    match route {
+        Route::Nix => Some(
+            CliError::new(
+                ExitCode::Prerequisite,
+                format!(
+                    "{} is in the Nix store, which is immutable: nix replaces it, and update installs nothing",
+                    exe.display()
+                ),
+            )
+            .with_hint("nix profile upgrade ank"),
+        ),
+        Route::Npm => Some(
+            CliError::new(
+                ExitCode::Prerequisite,
+                format!(
+                    "{} is inside the npm package, and npm no longer carries ank: update installs nothing, install it by one of these routes and remove the npm install",
+                    exe.display()
+                ),
+            )
+            .with_hint(
+                [
+                    "curl -fsSL https://raw.githubusercontent.com/haksolot/ank/main/install.sh | sh",
+                    "irm https://raw.githubusercontent.com/haksolot/ank/main/install.ps1 | iex",
+                    "brew tap haksolot/ank https://github.com/haksolot/ank && brew install haksolot/ank/ank",
+                    "scoop bucket add ank https://github.com/haksolot/ank; scoop install ank",
+                    "nix profile install github:haksolot/ank",
+                    "npm uninstall -g @haksolot/ank",
+                ]
+                .join("\n  -> "),
+            ),
+        ),
+        _ => None,
     }
 }
 
@@ -250,6 +349,19 @@ fn install(inv: &Invocation, cwd: &Path, out: &mut dyn Write) -> Result<ExitCode
         )
         .with_hint("cargo build"));
     }
+    let route = route_of_running(&exe);
+    if let Some(refusal) = refused_route(&exe, &route) {
+        return Err(refusal);
+    }
+    if let (Some(raw), Some(command)) = (inv.value("--version"), package_manager(&route)) {
+        return Err(CliError::new(
+            ExitCode::Generic,
+            format!(
+                "--version {raw}: a package manager placed this binary, and it installs the release its own formula or manifest carries"
+            ),
+        )
+        .with_hint(command));
+    }
     let running = Version::running();
     let version = match inv.value("--version") {
         Some(raw) => named_version(raw)?,
@@ -265,13 +377,14 @@ fn install(inv: &Invocation, cwd: &Path, out: &mut dyn Write) -> Result<ExitCode
             }
         }
     };
-    let route = route_of(&exe);
     let dir = exe
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    let (mut children, shown) = match route {
-        Route::Npm => npm(version)?,
+    let (mut children, shown) = match &route {
+        Route::Homebrew { .. } => single("brew", &["upgrade", BREW_FORMULA])?,
+        Route::Scoop { .. } => single("scoop", &["update", "ank"])?,
+        Route::Nix | Route::Npm => unreachable!("refused above"),
         Route::Installer => installer(version, &dir)?,
     };
     let _ = writeln!(out, "installing {version} over {running}: {shown}");
@@ -286,11 +399,11 @@ fn install(inv: &Invocation, cwd: &Path, out: &mut dyn Write) -> Result<ExitCode
     }
     match code {
         Some(0) => {
-            let repair = match route {
-                Route::Npm => format!("npm install -g {NPM_PACKAGE}@{version} --prefer-online"),
-                Route::Installer => shown.clone(),
+            let installed = match &route {
+                Route::Homebrew { installed } | Route::Scoop { installed } => installed,
+                _ => &exe,
             };
-            if let Some(line) = skills_line(&exe, &repair, out)? {
+            if let Some(line) = skills_line(installed, &shown, out)? {
                 let _ = writeln!(out, "{line}");
             }
             Ok(ExitCode::Ok)
@@ -353,19 +466,26 @@ fn start(program: &Path, shown: &str, command: &mut Command) -> Result<std::proc
     })
 }
 
-/// `npm install -g @haksolot/ank@<version>`.
-fn npm(version: Version) -> Result<(Children, String)> {
-    let spec = format!("{NPM_PACKAGE}@{version}");
-    let shown = format!("npm install -g {spec}");
-    let program = crate::skills::on_path("npm").ok_or_else(|| not_on_path("npm", &shown))?;
+/// The command a package manager upgrades ank with, on its routes.
+fn package_manager(route: &Route) -> Option<String> {
+    match route {
+        Route::Homebrew { .. } => Some(format!("brew upgrade {BREW_FORMULA}")),
+        Route::Scoop { .. } => Some("scoop update ank".to_string()),
+        _ => None,
+    }
+}
+
+/// One package manager started with `args`, its own record of what it placed
+/// kept true by letting it do the placing.
+fn single(program: &str, args: &[&str]) -> Result<(Children, String)> {
+    let shown = format!("{program} {}", args.join(" "));
+    let path = crate::skills::on_path(program).ok_or_else(|| not_on_path(program, &shown))?;
     let child = start(
-        &program,
+        &path,
         &shown,
-        Command::new(&program)
-            .args(["install", "-g", &spec])
-            .stdin(Stdio::null()),
+        Command::new(&path).args(args).stdin(Stdio::null()),
     )?;
-    Ok((Children(vec![("npm".into(), child)]), shown))
+    Ok((Children(vec![(program.to_string(), child)]), shown))
 }
 
 /// The installer for this platform, fetched the way the README fetches it.
@@ -475,18 +595,15 @@ fn base64(bytes: &[u8]) -> String {
     text
 }
 
-/// **On Windows, the running executable is renamed aside before the route
-/// writes**: a running `.exe` cannot be overwritten there, and it can be
-/// renamed. Elsewhere nothing moves, since the route replaces the file and the
-/// running process keeps the one it opened.
-///
-/// Beside itself for the installer. For npm, above the outermost
-/// `node_modules`, on the same volume and outside the tree npm removes, whose
-/// directories a file still running inside them could hold open. An aside a
-/// previous update left is removed first, since the process that held it is
-/// gone.
+/// **On Windows, the running executable is renamed aside before the
+/// installer writes**: a running `.exe` cannot be overwritten there, and it can
+/// be renamed. Elsewhere nothing moves, since the installer replaces the file
+/// and the running process keeps the one it opened; and a package manager
+/// writes a new version directory beside the one running, so on its routes
+/// nothing moves either. An aside a previous update left is removed first,
+/// since the process that held it is gone.
 fn set_aside(exe: &Path, route: &Route) -> Result<Option<PathBuf>> {
-    if !cfg!(windows) {
+    if !cfg!(windows) || *route != Route::Installer {
         return Ok(None);
     }
     let name = format!(
@@ -495,17 +612,7 @@ fn set_aside(exe: &Path, route: &Route) -> Result<Option<PathBuf>> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "ank.exe".into())
     );
-    let beside = exe.with_file_name(&name);
-    let aside = match route {
-        Route::Installer => beside,
-        Route::Npm => exe
-            .ancestors()
-            .filter(|a| a.file_name().is_some_and(|n| n == "node_modules"))
-            .last()
-            .and_then(Path::parent)
-            .map(|root| root.join(&name))
-            .unwrap_or(beside),
-    };
+    let aside = exe.with_file_name(&name);
     let _ = std::fs::remove_file(&aside);
     std::fs::rename(exe, &aside).map_err(|e| {
         CliError::new(
@@ -526,7 +633,7 @@ fn set_aside(exe: &Path, route: &Route) -> Result<Option<PathBuf>> {
 /// asked to update a binary.
 ///
 /// **A binary that does not answer `--version` is the update failing**, at 9,
-/// whatever the route exited with: npm has exited 0 having removed the old
+/// whatever the route exited with: npm once exited 0 having removed the old
 /// platform package and installed none, and an agent reading the code would
 /// believe the update landed. `repair` is the command that installs it again.
 fn skills_line(exe: &Path, repair: &str, out: &mut dyn Write) -> Result<Option<String>> {
@@ -641,6 +748,40 @@ mod tests {
             )),
             Route::Installer
         );
+    }
+
+    #[test]
+    fn a_package_manager_is_recognised_by_where_it_put_the_file() {
+        assert_eq!(
+            route_of(Path::new("/opt/homebrew/Cellar/ank/0.9.5/bin/ank")),
+            Route::Homebrew {
+                installed: PathBuf::from("/opt/homebrew/opt/ank/bin/ank")
+            }
+        );
+        assert_eq!(
+            route_of(Path::new("/home/u/scoop/apps/ank/0.9.5/ank.exe")),
+            Route::Scoop {
+                installed: PathBuf::from("/home/u/scoop/apps/ank/current/ank.exe")
+            }
+        );
+        assert_eq!(
+            route_of(Path::new("/home/u/Scoop/Apps/Ank/current/ank.exe")),
+            Route::Scoop {
+                installed: PathBuf::from("/home/u/Scoop/Apps/Ank/current/ank.exe")
+            }
+        );
+        assert_eq!(
+            route_of(Path::new("/nix/store/0123abcd-ank-0.9.5/bin/ank")),
+            Route::Nix
+        );
+        for other in [
+            "/opt/homebrew/Cellar/ank",
+            "/opt/homebrew/Cellar/other/1.0/bin/ank",
+            "/srv/apps/ank",
+            "/home/u/store/bin/ank",
+        ] {
+            assert_eq!(route_of(Path::new(other)), Route::Installer, "{other}");
+        }
     }
 
     #[test]

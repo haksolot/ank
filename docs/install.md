@@ -187,11 +187,23 @@ it`. A script branches on `newer`:
     {"contract":1,"current":"0.8.0","latest":"0.8.0","newer":false}
 
 `ank update` installs that release through the route that placed the binary you
-are running: `npm install -g @haksolot/ank@<version>` for a binary inside the npm
-package, and otherwise the installer for your platform, told the directory the
-binary already sits in. It downloads and unpacks nothing itself, so the checksum
-is verified where it always was. At or above the latest release it installs
-nothing and says so:
+are running, which it reads from where the binary sits:
+
+- under a Homebrew prefix, in `Cellar/ank/`, it runs `brew upgrade
+  haksolot/ank/ank`;
+- under a Scoop apps directory, in `apps/ank/`, it runs `scoop update ank`;
+- in the Nix store it installs nothing, since the store is immutable: it exits 7
+  and names `nix profile upgrade ank`;
+- inside the npm package it installs nothing, since npm no longer carries ank:
+  it exits 7, names the other routes on this page and `npm uninstall -g
+  @haksolot/ank`, which removes the npm install;
+- anywhere else it runs the installer for your platform, told the directory the
+  binary already sits in.
+
+It downloads and unpacks nothing itself, so the checksum is verified where it
+always was. Homebrew and Scoop install the release their formula and manifest
+carry, so `--version` is refused there. At or above the latest release it
+installs nothing and says so:
 
 <!-- replay update -->
 
