@@ -291,12 +291,25 @@ impl Repo {
     /// the record carries the expiry, and nothing else records the passage of
     /// time.
     fn set_expiry(&self, id: &str, when: &str) {
+        self.set_claim_field(id, "expires", when);
+    }
+
+    /// The moment a claim was taken, forged the way `set_expiry` forges its
+    /// end: the claims under one identity are ordered by it, and a suite
+    /// running inside one second cannot otherwise tell which came last.
+    fn set_claimed(&self, id: &str, when: &str) {
+        self.set_claim_field(id, "claimed", when);
+    }
+
+    /// Rewrites one field of a claim record and leaves every other byte alone.
+    fn set_claim_field(&self, id: &str, field: &str, when: &str) {
         let record = self.claim_ref(id).expect("there is a claim to date");
+        let prefix = format!("{field}: ");
         let rewritten: String = record
             .lines()
             .map(|l| {
-                if l.starts_with("expires: ") {
-                    format!("expires: {when}")
+                if l.starts_with(&prefix) {
+                    format!("{prefix}{when}")
                 } else {
                     l.to_string()
                 }
@@ -7361,11 +7374,15 @@ fn with_two_live_claims_no_verb_picks_one_in_silence() {
         r.seed_task_with(id, Some("A verifiable criterion."), &["witness"]);
     }
 
-    // Two live claims, one identity. HEAD is FIRST, being the lower id.
+    // Two live claims, one identity. HEAD is FIRST, being the claim taken
+    // last (TASK-7ba906a7e482): the stamps are forged, since both claims land
+    // inside one second and a tie would go to the lower id by another rule.
     assert_eq!(code(&r.ank(AGENT, &["claim", FIRST])), 0);
     r.expire_claim(FIRST);
     assert_eq!(code(&r.ank(AGENT, &["claim", SECOND])), 0);
     r.revive_claim(FIRST);
+    r.set_claimed(SECOND, "2026-12-01T00:00:01Z");
+    r.set_claimed(FIRST, "2026-12-01T00:00:02Z");
 
     // `log` acts, and says so before it writes.
     let out = r.ank(AGENT, &["log", "one"]);
@@ -7446,6 +7463,7 @@ fn with_two_live_claims_no_verb_picks_one_in_silence() {
     r.expire_claim(FIRST);
     assert_eq!(code(&r.ank(AGENT, &["claim", THIRD])), 0);
     r.revive_claim(FIRST);
+    r.set_claimed(THIRD, "2026-12-01T00:00:01Z");
 
     let out = r.ank(AGENT, &["release", "--reason", "the criterion is wrong"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -7471,6 +7489,101 @@ fn with_two_live_claims_no_verb_picks_one_in_silence() {
         "the nominal case pays for the exceptional one: {}",
         stderr(&out)
     );
+}
+
+/// One identity holding three live claims is answered the same way on every
+/// run, and the claim it is answered about is the one taken last
+/// (TASK-7ba906a7e482).
+///
+/// `context` chose HEAD as the first claimed entry of a `HashMap` in iteration
+/// order, so the hash seed of the process decided which task a session was told
+/// it was on, run to run; `status`, `log`, `release` and `done` chose the
+/// lowest refname instead, so the two halves could also disagree with each
+/// other. One identity holding several claims is how an orchestrator works, so
+/// this is a state the tool is read in every turn, not an oddity.
+///
+/// The `claimed` stamps are forged because a suite runs inside one second: the
+/// lowest id is taken first, the other two tie on the last second, and the tie
+/// goes to the lower id of the two. That ordering is the one neither old rule
+/// produced: the lowest refname is `FIRST` and `HashMap` order is any of three.
+#[test]
+fn several_claims_under_one_identity_name_the_last_one_taken_on_every_run() {
+    const FIRST: &str = "TASK-000000000f01";
+    const SECOND: &str = "TASK-000000000f02";
+    const THIRD: &str = "TASK-000000000f03";
+    const AGENT: &str = "claude-code@ank";
+    const RUNS: usize = 20;
+
+    let r = Repo::new();
+    for id in [FIRST, SECOND, THIRD] {
+        r.seed_task(id, Some("A verifiable criterion."));
+    }
+    // Three claims, all taken by the binary; only the clock is forged.
+    assert_eq!(code(&r.ank(AGENT, &["claim", FIRST])), 0);
+    r.expire_claim(FIRST);
+    assert_eq!(code(&r.ank(AGENT, &["claim", SECOND])), 0);
+    r.expire_claim(SECOND);
+    assert_eq!(code(&r.ank(AGENT, &["claim", THIRD])), 0);
+    for id in [FIRST, SECOND, THIRD] {
+        r.revive_claim(id);
+    }
+    r.set_claimed(FIRST, "2026-12-01T00:00:01Z");
+    r.set_claimed(SECOND, "2026-12-01T00:00:03Z");
+    r.set_claimed(THIRD, "2026-12-01T00:00:03Z");
+
+    // Each reader, run twenty times: one byte sequence per verb, and the held
+    // task it names is the last taken.
+    let readers: [(&str, &[&str]); 5] = [
+        ("context", &["context"]),
+        ("status", &["status"]),
+        ("find", &["find", "Example"]),
+        ("scope", &["scope", "src/x.rs"]),
+        ("context --json", &["context", "--json"]),
+    ];
+    for (name, args) in readers {
+        let first = r.ank(AGENT, args);
+        assert_eq!(code(&first), 0, "{name}: {}", stderr(&first));
+        for run in 1..RUNS {
+            let again = r.ank(AGENT, args);
+            assert_eq!(
+                (stdout(&again), stderr(&again)),
+                (stdout(&first), stderr(&first)),
+                "{name} printed other bytes on run {}",
+                run + 1
+            );
+        }
+        let said = stdout(&first);
+        let named = match name {
+            // Execution mode prints the held task's id first.
+            "context" => said.lines().find(|l| l.starts_with("TASK-")).unwrap_or(""),
+            "context --json" => said.as_str(),
+            "status" => said.lines().find(|l| l.contains("claim")).unwrap_or(""),
+            // A listing marks the held row the way `git branch` marks HEAD.
+            _ => said.lines().find(|l| l.starts_with('*')).unwrap_or(""),
+        };
+        assert!(
+            named.contains(SECOND),
+            "{name} names a held task other than {SECOND}: {named:?}\n{said}"
+        );
+        for other in [FIRST, THIRD] {
+            if name != "context --json" {
+                assert!(
+                    !named.contains(other),
+                    "{name} names {other} as held: {named:?}\n{said}"
+                );
+            }
+        }
+    }
+
+    // And the verb that acts on HEAD acts on the same one.
+    let out = r.ank(AGENT, &["log", "on the last taken"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!("on {SECOND}")),
+        "{}",
+        stdout(&out)
+    );
+    assert!(r.log_text(SECOND).contains("on the last taken"));
 }
 
 /// A holder returning to a lapsed claim carries on; one whose task was taken
