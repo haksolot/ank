@@ -244,6 +244,15 @@ const CONTEXT_SINCE_OUT: &[Field] = &[
 /// was ordered by, an integer sum of 10^12 / (60 + rank in a formulation).
 /// `served` lists, apart and unranked, the ADRs `context` already serves the
 /// caller's held claim, and is empty with no claim held.
+///
+/// A row whose query found only superseded documents is the accepted head of
+/// their succession, and `retired` names the documents found, empty on every
+/// other row. `related` lists, apart and unranked, the entities one written
+/// link away from the first five rows that are none of the rows: ordered by
+/// `cards`, how many rows name them, then by identifier, each `links` entry
+/// naming the row it hangs from, the kind of link (supersedes, amends,
+/// blocked_by, about, references, cites) and its `direction`, `out` when the
+/// row wrote it and `in` when the related entity did (TASK-8f92c1fc9a86).
 const RECALL_ROW: &[Field] = &[
     f("id", Type::Str),
     opt("peer", Type::Str),
@@ -262,6 +271,7 @@ const RECALL_ROW: &[Field] = &[
         Type::Array(&[f("term", Type::Str), f("columns", Type::Strings)]),
     ),
     f("excerpt", Type::Str),
+    f("retired", Type::Strings),
 ];
 
 const RECALL_OUT: &[Field] = &[
@@ -283,6 +293,26 @@ const RECALL_OUT: &[Field] = &[
             f("status", Type::Str),
             f("title", Type::Str),
             f("binding", Type::Bool),
+        ]),
+    ),
+    f(
+        "related",
+        Type::Array(&[
+            f("id", Type::Str),
+            opt("peer", Type::Str),
+            f("kind", Type::Str),
+            f("status", Type::Str),
+            f("title", Type::Str),
+            f("binding", Type::Bool),
+            f("cards", Type::Num),
+            f(
+                "links",
+                Type::Array(&[
+                    f("card", Type::Str),
+                    f("edge", Type::Str),
+                    f("direction", Type::Str),
+                ]),
+            ),
         ]),
     ),
 ];
@@ -1974,6 +2004,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--task <id> takes that task's title and done_criteria as the one formulation, identifiers removed",
             "--scope keeps the entities whose scope meets the path; --all reads the archive; --peers adds each declared peer's rows addressed <id>@<peer>; --limit sets the rows shown, 8 by default",
             "nothing it prints binds: the page opens saying so, every --json row carries binding: false, and under a claim the ADRs context already serves are listed apart and not ranked",
+            "a superseded document is never served alone: a row the query found that a succession retired is replaced, once, by the accepted head of that succession, and the card names the retired document",
+            "after the cards, RELATED lists apart and unranked the entities one written link away from the first five cards (supersedes, amends, blocked_by, about, references, or an identifier cited in prose), ordered by how many cards name them then by identifier; an edge never ranks anything",
             "it writes no file and no ref, and renews no claim",
         ],
         refuses_globals: &[],

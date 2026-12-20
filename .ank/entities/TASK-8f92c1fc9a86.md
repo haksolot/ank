@@ -5,7 +5,7 @@ slug: the-index-holds-the-links-somebody-wrote-recall
 title: The index holds the links somebody wrote, recall never serves a superseded document alone, and neighbours are listed apart
 created: 2026-12-06T11:51:48Z
 author: haksolot@vmi3223161
-status: open
+status: done
 scope:
   - crates/ank-cli/src/index.rs
   - crates/ank-cli/src/commands.rs
@@ -18,8 +18,53 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
+proof:
+  - type: test
+    ref: local/e3b0c44298fc@fe059ef
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: fmt-check@695ca51e4ab9
+    via: verifier
+  - type: test
+    ref: local/aa86b22dfffc@10ab925
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: test-ank-core@835b758e7ce5
+    via: verifier
+    reused: local
+    by: claude-code/opus-5.5+task-a510-recall
+  - type: test
+    ref: local/e4aacb02dd4c@fe059ef
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: test-ank-contract@0af4f641583a
+    via: verifier
+  - type: test
+    ref: local/9487d55dd8d6@fe059ef
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: test-ank-daemon@5bd3959f3ef9
+    via: verifier
+  - type: test
+    ref: local/9021bcb6d025@fe059ef
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: test-ank-mcp@9352d5d025bc
+    via: verifier
+  - type: test
+    ref: local/dfb9c64c8f80@fe059ef
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: test-ank-tui@d5ab50cd6075
+    via: verifier
+  - type: test
+    ref: local/68cb7572cf59@fe059ef
+    tree: scope/8cefec8fd857
+    criteria: 1dcf1f559eaf
+    verifier: test-ank-cli@f3a5da7d2d74
+    via: verifier
 schema: 4
-version: 1
+version: 4
 ---
 
 Step 3 of the plan. No inferred relation: an edge is a field or an identifier an author wrote. Measured: with the archive read, a retired predecessor was in the top ten for 19 of 45 queries aimed at its successor and above it for 12; neighbours mixed into the ranking cost MRR 0.53 to 0.47 and, listed apart, took recall@20 from 0.63 to 0.71 on what 533 tasks cite. Tasks carry no references field, so 4803 prose citations are the only link from a task to what explains it.
