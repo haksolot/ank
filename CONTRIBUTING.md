@@ -91,21 +91,45 @@ checks](https://haksolot.github.io/ank/ci-jobs.html).
 
 ## Working from a fork
 
-Claims are git refs under `refs/ank/claims/*`. Pushing them to a shared remote
-is level 1 in section 7 of the specification, and it is what makes a claim
-visible to anyone else.
+Claims are git refs under `refs/ank/claims/*`, and `ank claim` pushes one to
+the remote that arbitrates them before it counts as taken. A clone of this
+repository has no push access to `refs/ank/*` unless you are a maintainer.
 
-**A contributor without push access to `refs/ank/*` runs at level 0.** The claim
-is real and it is entirely local: nobody upstream can see it, and nobody
-upstream is prevented from claiming the same task. That is the design working as
-specified, not a defect: level 0 is the default mode and needs no
-configuration.
+**From such a clone, `ank claim` exits 9 and leaves no claim, local or remote.**
+The remote's refusal is a refusal, never a local win: ADR-aaee5307b34c makes a
+refused claim exit 9 with the remote's reason printed verbatim, and
+ADR-92bb0266b376 treats the same way a push refused before it reached the
+remote at all, which is what GitHub answers a clone with no write permission;
+the error then names the `git push --dry-run` that shows why. Nothing is left
+behind: no ref under `refs/ank/`, no edit to the task file, and `ank status`
+says `no claim`. With no claim, `ank log <id> <message>` and `ank done` exit 6.
+`ank context`, `ank show`, `ank find` and `ank check` need no claim and work as
+for anyone.
 
-The consequence is procedural. From a fork, coordination happens **in the issue
-or in the pull request**: say which task you are taking before you start, and
-say it where a maintainer can read it. `ank claim` still does its job in your
-clone, freezing the criterion, which is the half that protects your work.
-It announces nothing.
+The road from a task to a merged pull request is therefore this one:
+
+1. Pick an open task, `ank find --status open`, and read it whole with `ank
+   show <id>`.
+2. Say which task you are taking, in its issue or in a draft pull request,
+   before you start: that is the claim upstream can see.
+3. Branch in your fork, run `ank context <path>` on what you will touch, do the
+   work, and run the three gates above.
+4. Open the pull request with the task id in its title or body, and leave the
+   task file alone: its status is not yours to write by hand.
+5. Once it is merged, a maintainer claims the task and closes it with `ank done`
+   in a pull request of their own, as TASK-a352f4e8c32b was closed after #808.
+
+**A remote named `ank` pointed at your own fork gives you a working claim, and
+nobody else sees it.** ADR-b6fe84504ff2 sends every read and write of
+`refs/ank/claims/*` to a remote with that name, and keeps everything else on
+`origin`. After `git remote add ank <your fork>`, `ank claim` exits 0 and its
+ref lands on your fork, never on `origin`; `ank status` names `ank` as the
+coordination remote; `ank log` and `ank done` work, and `done` runs the task's
+verifiers in your tree and moves the task file to `done`, which your pull
+request then carries. Upstream, `ank check` accepts that merge with signals and
+no fault. What it does not give you is coordination: the claim lives where only
+readers of your fork look, so it prevents nobody upstream from taking the same
+task, and step 2 still applies.
 
 ## Reporting
 
