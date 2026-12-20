@@ -5,7 +5,7 @@ slug: a-flake-nix-builds-ank-from-source-at-any-tag-an
 title: "A flake.nix builds ank from source at any tag, and the install page names it and mise github:"
 created: 2026-12-20T16:48:57Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - flake.nix
   - flake.lock
@@ -17,7 +17,7 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 schema: 4
-version: 2
+version: 3
 ---
 
 Implements ADR-87138375d899 (proposed): land it after Sean ratifies. Blocked by the manifests task only because both edit docs/install.md.

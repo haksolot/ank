@@ -76,10 +76,13 @@
             cargoBuildFlags = [
               "--package"
               "ank-cli"
-              "-vv"
             ];
             doCheck = false;
-            preBuild = "env | sort | grep -iE 'sqlite|rustflags|cargo_' || true";
+            # nixpkgs exports LIBSQLITE3_SYS_USE_PKG_CONFIG=1, which makes
+            # libsqlite3-sys link a system SQLite whatever its features say.
+            # ank asks for the bundled one, FTS5 included, on every route, so
+            # the variable goes before cargo runs.
+            preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG";
             meta = {
               description = "Tasks and architecture decisions an agent can read, in the repository";
               homepage = "https://github.com/haksolot/ank";

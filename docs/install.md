@@ -77,6 +77,31 @@ Both files are rewritten for every release by the pipeline that publishes it,
 and reach `main` by a pull request a maintainer merges once the release is up.
 Until that merge, `brew` and `scoop` install the release before it.
 
+**Nix**, on Linux and macOS. The repository root carries a flake,
+`flake.nix`, which builds ank from source at whatever revision you name, with
+the Rust `rust-toolchain.toml` pins and the dependencies `Cargo.lock` locks:
+
+    nix run github:haksolot/ank -- --version
+    nix profile install github:haksolot/ank
+
+Those two follow `main`. A tag pins a release:
+
+    nix profile install github:haksolot/ank/v0.9.5
+
+The first build compiles ank and its dependencies, so it takes minutes where
+the routes above take seconds. `nix profile upgrade ank` rebuilds from the
+newest commit of what you installed: `main` moves, a tag stays put. A binary
+built this way prints `unknown` where `ank --version` names the commit, since
+the build sees the sources and no git history.
+
+**mise**, wherever mise runs. Its `github:` backend installs the archive a
+release publishes for your platform:
+
+    mise use github:haksolot/ank
+
+That pins ank in the `mise.toml` of the directory you run it in; `mise use -g
+github:haksolot/ank` pins it for your user.
+
 **Where an archive came from.** The `.sha256` beside an archive catches a
 truncated or corrupted download, and whoever could replace the archive on the
 release page could replace its hash too. So every archive of a release after
