@@ -326,13 +326,23 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> mpsc::Receiver<String> 
     rx
 }
 
-/// Ends a child and everything it started.
+/// Ends a process and everything it started, given only its pid.
 ///
-/// **Through the system's own tool, and not a foreign call**: ADR-ac6be1ebe9aa
-/// lets no source here declare one, and `kill` and `taskkill` are on every
-/// machine this binary runs on. One process, spent only on a call that already
-/// outran its bound. On Unix the child leads its own group, so the negative pid
-/// names the tree; `taskkill /T` walks the tree by parentage.
+/// **Self-contained on purpose**: it reads nothing of a call or a session, so
+/// whatever else has to end a tree -- `done`'s verifiers are the next
+/// (TASK-35b2c8095410) -- can take it whole. Its one precondition is how the
+/// process was spawned: on Unix it must lead its own process group
+/// (`CommandExt::process_group(0)`), because the negative pid is what names
+/// the tree; `taskkill /T` walks the tree by parentage and needs nothing.
+///
+/// **Through the system's own tool, and not a foreign call.** No decision here
+/// bars one; what this avoids is spending a dependency (`libc` or a wrapper)
+/// on a path taken only by a call that already outran its bound, when `kill`
+/// and `taskkill` are on every machine this binary runs on. The cost is one
+/// process, on that path alone. `crates/ank-mcp/tests/dependencies.rs` allows
+/// exactly these two spawns, by name, in this function and nowhere else: ending
+/// a tree runs no verb, so it is not the second dispatch path ADR-fd98f4bc6dea
+/// forbids.
 fn end_tree(pid: u32) {
     let mut cmd = match cfg!(windows) {
         true => {
