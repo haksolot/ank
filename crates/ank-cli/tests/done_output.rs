@@ -330,3 +330,132 @@ fn done_json_carries_the_kept_path_under_the_declared_key() {
         "the contract table declares the key done prints"
     );
 }
+
+/// `fixture`'s config.yml with `verifiers` declared by hand: a name holding a
+/// '.' cannot be addressed by `ank config`'s dotted path, and the names here
+/// are the point. Two verifiers run side by side, so both are in flight at once.
+fn declare_by_hand(repo: &Path, verifiers: &[(&str, &str)]) {
+    let path = repo.join(".ank/config.yml");
+    let config = fs::read_to_string(&path).unwrap();
+    let mut block = String::from("verifier_jobs: 2\nverifiers:\n");
+    for (name, run) in verifiers {
+        block.push_str(&format!("  \"{name}\":\n    run: '{run}'\n"));
+    }
+    let config = config.replacen("verifiers:\n", &block, 1);
+    fs::write(&path, config).unwrap();
+    commit(repo, "verifiers named by punctuation");
+}
+
+/// The `ref:` the run registry holds for verifier `name`, whose twelve hex
+/// characters after `local/` are the hash of what that run printed.
+fn recorded_hash(registry: &Path, name: &str) -> String {
+    let prefix = format!("verifier: {name}@");
+    let text = fs::read_dir(registry)
+        .unwrap_or_else(|e| panic!("{}: {e}", registry.display()))
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .find(|t| t.lines().any(|l| l.starts_with(&prefix)))
+        .unwrap_or_else(|| panic!("no run of {name} is recorded"));
+    let reference = text
+        .lines()
+        .find_map(|l| l.strip_prefix("ref: local/"))
+        .unwrap_or_else(|| panic!("no local ref in:\n{text}"));
+    reference[..12].to_string()
+}
+
+#[test]
+fn two_verifiers_whose_names_differ_in_punctuation_keep_their_own_output() {
+    let f = Fixture::new("done-output-punctuation");
+    // Each waits until the other has started, so both write while the other
+    // runs: `a_b` prints a line before the meeting and one long after it, by
+    // which time `a-b` has passed and been read.
+    declare_by_hand(
+        &f.repo,
+        &[
+            (
+                "a-b",
+                "touch ../dash.go; i=0; until [ -f ../under.go ] || [ $i -ge 200 ]; do sleep 0.05; i=$((i+1)); done; echo a-b passes",
+            ),
+            (
+                "a_b",
+                "echo a_b speaks first; touch ../under.go; i=0; until [ -f ../dash.go ] || [ $i -ge 200 ]; do sleep 0.05; i=$((i+1)); done; sleep 1; echo a_b says no; exit 1",
+            ),
+        ],
+    );
+    let id = task(&f.repo, "punctuation", &["a-b", "a_b"]);
+    run(ANK, &f.repo, &["claim", &id]);
+
+    let out = spawn(ANK, &f.repo, &["done"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "a_b said no:\n{err}");
+    assert!(
+        f.root.join("dash.go").is_file() && f.root.join("under.go").is_file(),
+        "both verifiers ran at once"
+    );
+    for line in ["a_b speaks first", "a_b says no"] {
+        assert!(
+            err.lines().any(|l| l.trim() == line),
+            "the tail carries a_b's own line {line:?}:\n{err}"
+        );
+    }
+    assert!(
+        !err.contains("a-b passes"),
+        "a-b's output is not a_b's tail:\n{err}"
+    );
+
+    let path = kept_path(&err);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "a_b speaks first\na_b says no\n",
+        "{} holds a_b's output whole and only it",
+        path.display()
+    );
+
+    let registry = f.common_dir().join("ank").join("runs");
+    // sha256 of "a-b passes\n" and of a_b's two lines, taken by sha256sum.
+    assert_eq!(recorded_hash(&registry, "a-b"), "281efdc7b41a");
+    assert_eq!(recorded_hash(&registry, "a_b"), "a9d2665289e7");
+}
+
+#[test]
+fn a_dot_and_a_dash_keep_their_failures_under_two_names() {
+    let f = Fixture::new("done-output-dot");
+    // `../dash-fails` present: a-b fails at once, and a.b, later in the list,
+    // is stopped. Absent: a-b passes and a.b fails.
+    declare_by_hand(
+        &f.repo,
+        &[
+            (
+                "a-b",
+                "if [ -f ../dash-fails ]; then echo a-b says no; exit 1; fi; echo a-b passes",
+            ),
+            (
+                "a.b",
+                "if [ -f ../dash-fails ]; then sleep 30; fi; echo a.b says no; exit 1",
+            ),
+        ],
+    );
+    let id = task(&f.repo, "dot and dash", &["a-b", "a.b"]);
+    run(ANK, &f.repo, &["claim", &id]);
+
+    fs::write(f.root.join("dash-fails"), "").unwrap();
+    let first = spawn(ANK, &f.repo, &["done"]);
+    assert_eq!(first.status.code(), Some(5));
+    let dash = kept_path(&String::from_utf8_lossy(&first.stderr));
+    assert_eq!(fs::read_to_string(&dash).unwrap(), "a-b says no\n");
+
+    fs::remove_file(f.root.join("dash-fails")).unwrap();
+    let second = spawn(ANK, &f.repo, &["done"]);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(5), "{err}");
+    let dot = kept_path(&err);
+    assert_ne!(dot, dash, "a.b's output is kept under a name a-b's is not");
+    assert_eq!(fs::read_to_string(&dot).unwrap(), "a.b says no\n");
+    assert!(
+        dot.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("a-b"),
+        "the name stays readable: {}",
+        dot.display()
+    );
+}

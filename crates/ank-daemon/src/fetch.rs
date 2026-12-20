@@ -28,12 +28,52 @@
 //! released on the remote has to *disappear* here, and a mirror that only ever
 //! grows reports holders who let go an hour ago.
 //!
+//! **It never asks, and it never waits past [`BOUND`].** A null stdin does not
+//! stop git from asking: it opens the terminal for a credential, and Git
+//! Credential Manager opens a window. The loop is serial, so one remote waiting
+//! on an answer nobody gives froze every corpus declared after it (issue #875,
+//! reproduced in TASK-d0f572625502's log). So git is given [`NO_PROMPT`], the
+//! environment the CLI gives the one read it makes of a remote that is not the
+//! corpus's, and a fetch still running at [`BOUND`] is killed and reported as
+//! not fetched.
+//!
 //! **A failure is a line and never an exit.** The daemon is optional by
 //! construction, so a dead network downgrades what it offers and never stops
 //! it, and never reaches the exit code of anything the person is running.
 
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The environment every fetch runs under: git asks nothing on its own
+/// behalf, and neither does Git Credential Manager. A remote that wants a
+/// credential nobody cached is a remote that cannot be read right now.
+///
+/// **The CLI's, written twice and held equal by a test.** This crate may not
+/// link the CLI (`tests/dependencies.rs`), so `crates/ank-cli/src/git.rs`
+/// carries the same pairs, and `tests/watch_remote.rs` reads the environment
+/// both gits were actually given out of a credential helper they ran -- from
+/// the processes, never from these lines.
+///
+/// No `GIT_SSH_COMMAND`: setting it would override the `core.sshCommand` a
+/// person configured, which is not the watcher's to take away. An ssh that
+/// waits on a host key is held by [`BOUND`] like any remote that never answers.
+pub const NO_PROMPT: [(&str, &str); 2] =
+    [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")];
+
+/// How long one fetch may run before it is killed and reported as not
+/// fetched, so that one remote costs the corpora after it this and no more.
+///
+/// The fetch carries one namespace of small refs, `refs/ank/claims/*`, and
+/// finishes in well under a second against a forge that answers; ten seconds
+/// is a remote that is not answering. Stated in the line that reports it, so a
+/// reader -- and the test -- reads the bound from the watcher and not from here.
+pub const BOUND: Duration = Duration::from_secs(10);
+
+/// How often a running fetch is looked at: often enough that a fetch which
+/// ended is seen at once, rarely enough to cost nothing beside it.
+const LOOK: Duration = Duration::from_millis(20);
 
 /// Where every mirror lives: `refs/ank/watch/<remote>/`, one directory per
 /// remote, and the remote's claims under its `claims/`.
@@ -110,15 +150,16 @@ pub enum Fetched {
 /// remote and brought other clones' onto the local plane (TASK-625d3bf0c9a1),
 /// which is the one thing ADR-24e21cb83793 says the watcher never does.
 ///
-/// `Err` carries the first line of git's own complaint, which is what a person
-/// reading the log needs and is never parsed by anything here: the exit code is
-/// what decided, as ADR-9307e5d214a7 requires.
+/// `Err` says *not fetched* and carries the first line of git's own complaint,
+/// which is what a person reading the log needs and is never parsed by anything
+/// here: the exit code is what decided, as ADR-9307e5d214a7 requires. A fetch
+/// still running at [`BOUND`] is killed, and its `Err` names the bound.
 pub fn mirror(root: &Path, remote: &str) -> Result<Fetched, String> {
     if !has_remote(root, remote) {
         return Ok(Fetched::NoRemote);
     }
     let spec = format!("+{CLAIMS}*:{}claims/*", tracking(remote));
-    let out = Command::new("git")
+    let mut child = Command::new("git")
         .args([
             "fetch",
             "--quiet",
@@ -130,22 +171,50 @@ pub fn mirror(root: &Path, remote: &str) -> Result<Fetched, String> {
             remote,
             spec.as_str(),
         ])
+        .envs(NO_PROMPT)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("git fetch: {e}"))?;
-    if out.status.success() {
+    // Read on a thread of its own, so a git with a lot to say never blocks on
+    // a full pipe while this side waits for it to exit. Joined only once git
+    // has exited: after a kill, whatever git started may still hold the pipe,
+    // and waiting for it would be the wait this function exists to bound.
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let said = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        text
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < BOUND => std::thread::sleep(LOOK),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "not fetched, {remote} gave no answer within {}s",
+                    BOUND.as_secs()
+                ));
+            }
+        }
+    };
+    if status.success() {
         return Ok(Fetched::Ok);
     }
-    let said = String::from_utf8_lossy(&out.stderr);
-    Err(said
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("no reason given")
-        .to_string())
+    let said = said.join().unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
+    Err(format!(
+        "not fetched, {}",
+        said.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("no reason given")
+    ))
 }
 
 /// What the mirror of `remote` holds right now: every tracking ref with the

@@ -2284,6 +2284,19 @@ pub fn acquire_seeing(
 /// to close.
 pub fn complete(cwd: &Path, id: &EntityId, identity: &str) -> Result<(CompletedRecord, Sync)> {
     let commit = git::run(cwd, &["rev-parse", "HEAD"])?;
+    complete_on(cwd, id, identity, commit)
+}
+
+/// [`complete`] with the commit already resolved: `done` asks HEAD before a
+/// single verifier runs, so that a repository with no commit is refused before
+/// anything is written (#870), and asking it again here would be the same
+/// question twice (ADR-cc65d2a9ac8b).
+pub fn complete_on(
+    cwd: &Path,
+    id: &EntityId,
+    identity: &str,
+    commit: String,
+) -> Result<(CompletedRecord, Sync)> {
     let branch = git::current_branch(cwd)?;
     let witness = current_object(cwd, &claim_ref(id))?;
     let record = CompletedRecord {
