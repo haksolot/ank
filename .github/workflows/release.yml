@@ -63,7 +63,7 @@ jobs:
           bash .github/scripts/check-version.sh "${GITHUB_REF_NAME#v}"
 
   build:
-    name: ${{ matrix.os }}
+    name: build / ${{ matrix.os }}
     needs: version
     runs-on: ${{ matrix.os }}
     strategy:
@@ -155,7 +155,7 @@ jobs:
       # The criterion asks for the suite on every target, not only for a build
       # that links. A binary nobody tested is not a release, it is a file.
       - name: test
-        run: cargo test --workspace --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --target ${{ matrix.target }}
 
       # One binary, and the workspace is what makes it one: the protocol
       # surface and the watcher are libraries linked into `ank` and dispatched
@@ -164,7 +164,7 @@ jobs:
       # beside it used to be a thing that could happen; one executable built
       # once cannot disagree with itself.
       - name: build
-        run: cargo build --release --bin ank --target ${{ matrix.target }}
+        run: cargo build --locked --release --bin ank --target ${{ matrix.target }}
 
       # Named for what it runs on, because that is the question someone
       # downloading it is asking.
@@ -317,12 +317,12 @@ jobs:
       attestations: write
 
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
 
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             dist/*.tar.gz
@@ -635,9 +635,9 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - *mise
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
@@ -729,8 +729,8 @@ jobs:
       # whether this release is a prerelease. Reading it is what stops a second
       # copy of the rule existing here -- two channels reading one tag
       # differently is how a reader ends up trusting whichever they opened.
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
