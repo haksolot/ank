@@ -116,7 +116,7 @@ const SKILL_OUT: &[Field] = &[
 ];
 
 /// `update --check --json`: the running version, the latest release, and
-/// whether the second is above the first (ADR-64f32c74a0f9). `latest` is null
+/// whether the second is above the first (ADR-35a57bfe4cde). `latest` is null
 /// when the repository holds no tag of the release form, and `newer` is then
 /// false: nothing published is above anything.
 const UPDATE_CHECK_OUT: &[Field] = &[
@@ -3111,7 +3111,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     // After `skills` and before `help`, which is §4's order, and in their group
     // for their reason: what it answers about is this binary, before any corpus
-    // is involved (ADR-64f32c74a0f9).
+    // is involved (ADR-35a57bfe4cde).
     CommandSpec {
         name: "update",
         group: "set up a repository",
@@ -3119,7 +3119,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         // `refs`, and only inside a corpus: before anything about releases it
         // restores the ratification refs whose tag the entity file's anchor
         // still names (ADR-5e47007a75be, TASK-6e3f8f0049e9). Local, and it
-        // installs nothing, which is what ADR-64f32c74a0f9 asks of it.
+        // installs nothing, which is what ADR-35a57bfe4cde asks of it.
         writes: Writes::Refs,
         outside: crate::writes::Outside::Files,
         destructive: false,
