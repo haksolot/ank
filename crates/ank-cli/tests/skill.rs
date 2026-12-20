@@ -2400,3 +2400,176 @@ fn ank_skills_name_json_carries_the_skill_whole() {
         .as_str()
         .is_some_and(|d| d.starts_with("Drive")));
 }
+
+// ---------------------------------------------------------------------------
+// When to run `ank recall`, and how to ask it (TASK-ec90076485f1)
+// ---------------------------------------------------------------------------
+
+/// The contract as printed, cut to the `Orient first:` section: from that
+/// heading to the next one, `Execute:`.
+fn orient_section(contract: &str) -> String {
+    let start = contract
+        .find("Orient first:")
+        .unwrap_or_else(|| panic!("the contract prints no orient section:\n{contract}"));
+    let rest = &contract[start..];
+    let end = rest
+        .find("\nExecute:")
+        .unwrap_or_else(|| panic!("the orient section never ends:\n{rest}"));
+    rest[..end].to_string()
+}
+
+/// `ank skills <name>` as the binary prints it, outside a herdr-core terminal.
+fn printed_skill(name: &str) -> String {
+    let out = named_run(
+        &["skills", name],
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        None,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout_of(&out)
+}
+
+/// **recall is an orient verb, printed with the entry `ank help` prints.** The
+/// line is the binary's own, so this asserts the place: the whole entry sits
+/// between `Orient first:` and `Execute:`.
+#[test]
+fn the_contract_prints_recall_among_the_orient_verbs_as_help_prints_it() {
+    let help = printed_help();
+    let entry = help_entries(&help)
+        .into_iter()
+        .find(|e| e[0].starts_with("ank recall "))
+        .unwrap_or_else(|| panic!("ank help prints no entry for recall:\n{help}"))
+        .join("\n");
+    let orient = orient_section(&printed_contract());
+    assert!(
+        orient.contains(&entry),
+        "the orient section does not print recall's help entry:\n{entry}\n\n{orient}"
+    );
+}
+
+/// **When to run it, how to ask, and what the answer is worth**, said in the
+/// orient section where the verb is listed: before the first edit of a claimed
+/// task and when a finding surprises; three formulations, one in the project's
+/// own words; and the result binds nothing (ADR-62243a3a8ab5).
+#[test]
+fn the_contract_says_when_to_run_recall_how_to_ask_it_and_that_it_binds_nothing() {
+    let orient = orient_section(&printed_contract());
+    let prose: String = orient
+        .lines()
+        .filter(|l| !l.starts_with("ank ") && !l.starts_with(' '))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for token in [
+        "ank recall",
+        "before the first edit",
+        "surprises",
+        "three formulations",
+        "words this project",
+        "binds nothing",
+    ] {
+        assert!(
+            prose.contains(token),
+            "the orient section's prose does not say {token:?}:\n{prose}"
+        );
+    }
+}
+
+/// **The diagnose loop asks recall before it forms a hypothesis**: the step
+/// printed just above `hypothesise` is recall's, and the skill names the verb.
+#[test]
+fn the_diagnose_loop_runs_recall_as_the_step_before_the_hypothesis() {
+    let text = printed_skill("diagnose");
+    let steps: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("    ") && !l.trim().is_empty())
+        .collect();
+    let at = steps
+        .iter()
+        .position(|l| l.trim_start().starts_with("hypothesise"))
+        .unwrap_or_else(|| panic!("the diagnose loop has no hypothesise step:\n{text}"));
+    assert!(at > 0, "hypothesise opens the loop:\n{text}");
+    assert!(
+        steps[at - 1].trim_start().starts_with("recall"),
+        "the step before hypothesise is {:?}, and recall's is expected",
+        steps[at - 1]
+    );
+    assert!(
+        text.contains("ank recall"),
+        "diagnose never names ank recall"
+    );
+}
+
+/// The words of one shell command line, double quotes grouping, as a shell
+/// would hand them to the binary.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            ' ' if !quoted => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            _ => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    assert!(!quoted, "an unclosed quote in {line:?}");
+    if started {
+        words.push(word);
+    }
+    words
+}
+
+/// **Every recall a skill writes out runs as written.** Each indented line of
+/// the contract and of diagnose that opens with `ank recall` is run through the
+/// binary in this repository: it answers at exit 0, and its first line says
+/// that nothing it prints binds.
+#[test]
+fn every_recall_the_skills_write_out_runs_as_written() {
+    let mut ran = 0;
+    for name in ["ank", "diagnose"] {
+        let text = printed_skill(name);
+        for line in text.lines() {
+            let command = line.trim_start();
+            if !(line.starts_with("    ") && command.starts_with("ank recall ")) {
+                continue;
+            }
+            let words = shell_words(command);
+            let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+            let out = named_run(&args, Path::new(env!("CARGO_MANIFEST_DIR")), None);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "`{command}` from ank skills {name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let page = stdout_of(&out);
+            let first = page.lines().next().unwrap_or_default();
+            assert!(
+                first.contains("bind"),
+                "`{command}` opens on {first:?}, and recall's page opens saying nothing binds"
+            );
+            ran += 1;
+        }
+    }
+    assert!(
+        ran >= 2,
+        "{ran} recall commands written out in the contract and diagnose"
+    );
+}
