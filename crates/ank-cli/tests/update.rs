@@ -29,7 +29,16 @@ const RUNNING: &str = env!("CARGO_PKG_VERSION");
 const MARK: &str = "trace: built-in: git ";
 
 /// The route executables `update` could start and must not under `--check`.
-const ROUTES: &[&str] = &["npm", "npx", "sh", "curl", "powershell", "pwsh"];
+const ROUTES: &[&str] = &[
+    "npm",
+    "npx",
+    "sh",
+    "curl",
+    "powershell",
+    "pwsh",
+    "brew",
+    "scoop",
+];
 
 /// git's global and system configuration for every process this suite spawns,
 /// so a machine that signs commits by default cannot decide whether a fixture
@@ -91,7 +100,8 @@ fn release_repository(what: &str, tags: &[&str]) -> PathBuf {
 /// and `$ANK_STUB_INSTALLED` names a file: the installer (`sh`, `powershell`)
 /// first records whether the running executable is still where it was, as
 /// `exists:yes` or `exists:no`, then writes the file into the directory it was
-/// given; `npm` writes it over `$ANK_STUB_TARGET`, the path npm owns.
+/// given; `npm`, `brew` and `scoop` write it over `$ANK_STUB_TARGET`, the path
+/// the package manager owns.
 ///
 /// The POSIX `sh` reads `--dir` out of its own arguments, which is the proof
 /// that the flag carries the directory. `powershell` receives its script
@@ -109,7 +119,7 @@ fn stubs(what: &str) -> PathBuf {
                      if \"%ANK_STUB_CODE%\"==\"0\" if defined ANK_STUB_INSTALLED copy /y \"%ANK_STUB_INSTALLED%\" \"%ANK_STUB_DIR%\\ank.exe\" >nul\r\n"
                 ));
             }
-            if *name == "npm" {
+            if ["npm", "brew", "scoop"].contains(name) {
                 script.push_str(
                     "if \"%ANK_STUB_CODE%\"==\"0\" if defined ANK_STUB_INSTALLED copy /y \"%ANK_STUB_INSTALLED%\" \"%ANK_STUB_TARGET%\" >nul\r\n",
                 );
@@ -126,7 +136,7 @@ fn stubs(what: &str) -> PathBuf {
                      if [ \"$ANK_STUB_CODE\" = 0 ] && [ -n \"${ANK_STUB_INSTALLED-}\" ]; then\n\
                      rm -f \"$d/ank\"; cp \"$ANK_STUB_INSTALLED\" \"$d/ank\"; chmod +x \"$d/ank\"; fi\n"
                 }
-                "npm" => {
+                "npm" | "brew" | "scoop" => {
                     "if [ \"$ANK_STUB_CODE\" = 0 ] && [ -n \"${ANK_STUB_INSTALLED-}\" ]; then\n\
                      rm -f \"$ANK_STUB_TARGET\"; cp \"$ANK_STUB_INSTALLED\" \"$ANK_STUB_TARGET\"; chmod +x \"$ANK_STUB_TARGET\"; fi\n"
                 }
@@ -721,21 +731,229 @@ fn assert_same_directory(given: &str, placed: &Path) {
     );
 }
 
-/// **A binary inside the npm package runs npm**, with the version and nothing
-/// else, and never the installer.
+/// Where `brew install haksolot/ank/ank` puts the binary: the versioned keg
+/// under a Homebrew prefix's `Cellar`. The prefix is the scratch directory, as
+/// `/opt/homebrew` or `/home/linuxbrew/.linuxbrew` would be.
+fn brew_placed(what: &str) -> PathBuf {
+    placed(what, "Cellar/ank/0.0.1/bin")
+}
+
+/// The path that names the formula's current keg, `<prefix>/opt/ank`, which is
+/// where the binary `brew upgrade` installed is found again.
+fn brew_current(exe: &Path) -> PathBuf {
+    let prefix = exe.ancestors().nth(5).unwrap();
+    prefix.join("opt/ank/bin").join(EXE)
+}
+
+/// Where `scoop install ank` puts the binary: a version directory under the
+/// apps directory of a Scoop root.
+fn scoop_placed(what: &str) -> PathBuf {
+    placed(what, "scoop/apps/ank/0.0.1")
+}
+
+/// `<root>/apps/ank/current`, the junction Scoop points at the version it
+/// installed last.
+fn scoop_current(exe: &Path) -> PathBuf {
+    exe.parent().unwrap().with_file_name("current").join(EXE)
+}
+
+/// Where a Nix profile's `ank` resolves to: a store path. The store is a
+/// directory the test owns, as `/nix/store` is for a real one.
+fn nix_placed(what: &str) -> PathBuf {
+    placed(
+        what,
+        "nix/store/0123456789abcdfghijklmnpqrsvwxyz-ank-0.0.1/bin",
+    )
+}
+
+/// The one invocation a package-manager route must have started, and nothing
+/// else: no installer, no npm, no second call.
+fn assert_started_exactly(run: &Run, name: &str, args: &[&str]) {
+    let calls = invocations(&run.record);
+    let seen: Vec<(String, Vec<String>)> = calls
+        .iter()
+        .map(|(n, lines)| (n.clone(), args_of(lines)))
+        .collect();
+    let wanted = vec![(
+        name.to_string(),
+        args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+    )];
+    assert_eq!(
+        seen,
+        wanted,
+        "the route started something else than {name} {args:?} once:\n{}{}",
+        run.stdout(),
+        run.stderr()
+    );
+}
+
+/// **A binary under a Homebrew prefix runs `brew upgrade haksolot/ank/ank`**,
+/// once and nothing else, and the binary it then asks its version is the one
+/// the formula's `opt` link names: the keg it ran from is the old version's.
 #[test]
-fn a_binary_inside_the_npm_package_runs_npm_install() {
-    let bare = release_repository("update-npm", NEWER_TAGS);
-    let exe = npm_placed("update-npm-bin");
+fn a_binary_under_a_homebrew_prefix_runs_brew_upgrade_once() {
+    let bare = release_repository("update-brew", NEWER_TAGS);
+    let exe = brew_placed("update-brew-bin");
+    let current = brew_current(&exe);
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
+    let run = install(
+        &exe,
+        &bare,
+        &[],
+        &[
+            ("ANK_STUB_INSTALLED", os(ANK)),
+            ("ANK_STUB_TARGET", os(&current)),
+        ],
+    );
+    assert_eq!(run.code(), Some(0), "{}{}", run.stdout(), run.stderr());
+    assert_started_exactly(&run, "brew", &["upgrade", "haksolot/ank/ank"]);
+    assert!(
+        run.stdout().contains("brew upgrade haksolot/ank/ank"),
+        "the line naming the route does not name brew:\n{}",
+        run.stdout()
+    );
+    assert!(exe.is_file(), "the old keg's binary was moved");
+}
+
+/// **brew exits with its own code, and `update` with it.**
+#[test]
+fn a_failing_brew_is_the_update_failing_with_its_code() {
+    let bare = release_repository("update-brew-fails", NEWER_TAGS);
+    let exe = brew_placed("update-brew-fails-bin");
     let run = install(&exe, &bare, &[], &[("ANK_STUB_CODE", os("42"))]);
     assert_eq!(run.code(), Some(42), "{}{}", run.stdout(), run.stderr());
-    let calls = invocations(&run.record);
-    assert_eq!(calls.len(), 1, "{:?}", run.record);
-    assert_eq!(calls[0].0, "npm");
-    assert_eq!(
-        args_of(&calls[0].1),
-        ["install", "-g", "@haksolot/ank@9000.10.0"]
+    assert_started_exactly(&run, "brew", &["upgrade", "haksolot/ank/ank"]);
+}
+
+/// **A binary under a Scoop apps directory runs `scoop update ank`**, once and
+/// nothing else, and the binary it then asks is the one `current` names.
+#[test]
+fn a_binary_under_a_scoop_apps_directory_runs_scoop_update_once() {
+    let bare = release_repository("update-scoop", NEWER_TAGS);
+    let exe = scoop_placed("update-scoop-bin");
+    let current = scoop_current(&exe);
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
+    let run = install(
+        &exe,
+        &bare,
+        &[],
+        &[
+            ("ANK_STUB_INSTALLED", os(ANK)),
+            ("ANK_STUB_TARGET", os(&current)),
+        ],
     );
+    assert_eq!(run.code(), Some(0), "{}{}", run.stdout(), run.stderr());
+    assert_started_exactly(&run, "scoop", &["update", "ank"]);
+    assert!(
+        run.stdout().contains("scoop update ank"),
+        "the line naming the route does not name scoop:\n{}",
+        run.stdout()
+    );
+    assert!(exe.is_file(), "the old version's binary was moved");
+}
+
+/// **A package manager installs the release its formula or manifest carries**,
+/// and takes no version: `--version` on those routes is refused before
+/// anything starts, naming the command that upgrades.
+#[test]
+fn a_named_version_is_refused_where_a_package_manager_placed_the_binary() {
+    let bare = release_repository("update-pm-version", NEWER_TAGS);
+    for (exe, command) in [
+        (
+            brew_placed("update-pm-version-brew"),
+            "brew upgrade haksolot/ank/ank",
+        ),
+        (scoop_placed("update-pm-version-scoop"), "scoop update ank"),
+    ] {
+        let run = install(&exe, &bare, &["--version", "0.0.1"], &[]);
+        assert_eq!(run.code(), Some(1), "{}{}", run.stdout(), run.stderr());
+        assert_eq!(run.record, None, "{command}: a route started");
+        assert!(run.stderr().contains(command), "{}", run.stderr());
+    }
+}
+
+/// **A binary in the Nix store installs nothing**: the store is immutable, so
+/// it starts no route, exits 7 as the contract refuses a missing prerequisite,
+/// and names the nix command that does the work.
+#[test]
+fn a_binary_in_the_nix_store_installs_nothing_and_names_nix() {
+    let bare = release_repository("update-nix", NEWER_TAGS);
+    let exe = nix_placed("update-nix-bin");
+    let run = install(&exe, &bare, &[], &[]);
+    assert_eq!(run.code(), Some(7), "{}{}", run.stdout(), run.stderr());
+    assert_eq!(run.record, None, "a route started under the Nix store");
+    let stderr = run.stderr();
+    assert!(stderr.contains("Nix store"), "{stderr}");
+    assert!(
+        stderr.contains("nix profile upgrade ank"),
+        "the refusal does not name the nix command:\n{stderr}"
+    );
+    assert!(exe.is_file());
+}
+
+/// **A binary inside the npm package installs nothing**: npm no longer carries
+/// ank, so it starts no route, not even npm, exits 7, and names every route
+/// that does carry it and the command that removes the npm install.
+#[test]
+fn a_binary_inside_the_npm_package_installs_nothing_and_names_the_routes() {
+    let bare = release_repository("update-npm", NEWER_TAGS);
+    let exe = npm_placed("update-npm-bin");
+    let run = install(&exe, &bare, &[], &[]);
+    assert_eq!(run.code(), Some(7), "{}{}", run.stdout(), run.stderr());
+    assert_eq!(run.record, None, "a route started inside the npm package");
+    let stderr = run.stderr();
+    for needle in [
+        "npm no longer carries ank",
+        "curl -fsSL https://raw.githubusercontent.com/haksolot/ank/main/install.sh | sh",
+        "irm https://raw.githubusercontent.com/haksolot/ank/main/install.ps1 | iex",
+        "brew tap haksolot/ank https://github.com/haksolot/ank",
+        "brew install haksolot/ank/ank",
+        "scoop bucket add ank https://github.com/haksolot/ank",
+        "scoop install ank",
+        "nix profile install github:haksolot/ank",
+        "npm uninstall -g @haksolot/ank",
+    ] {
+        assert!(
+            stderr.contains(needle),
+            "the refusal does not name {needle}:\n{stderr}"
+        );
+    }
+    assert!(exe.is_file());
+}
+
+/// **`--check` installs nothing on any route**: it answers, exits 0 and starts
+/// no route executable, wherever the binary was placed.
+#[test]
+fn check_installs_nothing_on_every_route() {
+    let bare = release_repository("update-check-routes", NEWER_TAGS);
+    for exe in [
+        placed("update-check-routes-installer", "bin"),
+        brew_placed("update-check-routes-brew"),
+        scoop_placed("update-check-routes-scoop"),
+        nix_placed("update-check-routes-nix"),
+        npm_placed("update-check-routes-npm"),
+    ] {
+        let run = install(&exe, &bare, &["--check"], &[]);
+        assert_eq!(
+            run.code(),
+            Some(0),
+            "{}: {}{}",
+            exe.display(),
+            run.stdout(),
+            run.stderr()
+        );
+        assert!(
+            run.stdout().contains("a newer release exists"),
+            "{}",
+            run.stdout()
+        );
+        assert_eq!(
+            run.record,
+            None,
+            "{}: --check started a route",
+            exe.display()
+        );
+    }
 }
 
 /// **At or above the latest release, nothing is installed** and no route
@@ -854,14 +1072,16 @@ fn a_failed_install_leaves_the_binary_where_it_was() {
 #[test]
 fn the_same_skill_revision_names_nothing_after_the_install() {
     let bare = release_repository("update-same-skills", NEWER_TAGS);
-    let exe = npm_placed("update-same-skills-bin");
+    let exe = brew_placed("update-same-skills-bin");
+    let current = brew_current(&exe);
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
     let run = install(
         &exe,
         &bare,
         &[],
         &[
             ("ANK_STUB_INSTALLED", os(ANK)),
-            ("ANK_STUB_TARGET", os(&exe)),
+            ("ANK_STUB_TARGET", os(&current)),
         ],
     );
     assert_eq!(run.code(), Some(0), "{}{}", run.stdout(), run.stderr());
@@ -913,15 +1133,17 @@ fn another_skill_revision_names_skills_install_and_never_runs_it() {
 // A route that exits 0 and leaves nothing that runs (TASK-0766190c03bf)
 // ---------------------------------------------------------------------------
 
-/// **npm exiting 0 with no binary left at the running executable's path is a
-/// failure**, at 9, naming the path and the npm command that repairs it. The
-/// stub is handed a file that does not exist to install, so it removes the
-/// binary and writes nothing, which is what npm did on 2026-10-13 when it
-/// resolved the platform package from a stale packument and skipped it.
+/// **A package manager exiting 0 with no binary where it installs one is a
+/// failure**, at 9, naming the path and the command that repairs it. The stub
+/// is handed a file that does not exist to install, so it writes nothing at the
+/// formula's `opt` path, which is what npm did on 2026-10-13 when it resolved
+/// the platform package from a stale packument and skipped it.
 #[test]
 fn a_route_that_leaves_no_binary_exits_non_zero_naming_the_repair() {
     let bare = release_repository("update-vanished", NEWER_TAGS);
-    let exe = npm_placed("update-vanished-bin");
+    let exe = brew_placed("update-vanished-bin");
+    let current = brew_current(&exe);
+    fs::create_dir_all(current.parent().unwrap()).unwrap();
     let nothing = scratch::path("update-vanished-nothing");
     let run = install(
         &exe,
@@ -929,10 +1151,14 @@ fn a_route_that_leaves_no_binary_exits_non_zero_naming_the_repair() {
         &[],
         &[
             ("ANK_STUB_INSTALLED", os(&nothing)),
-            ("ANK_STUB_TARGET", os(&exe)),
+            ("ANK_STUB_TARGET", os(&current)),
         ],
     );
-    assert!(!exe.exists(), "the stub left a binary at {}", exe.display());
+    assert!(
+        !current.exists(),
+        "the stub left a binary at {}",
+        current.display()
+    );
     assert_eq!(
         run.code(),
         Some(9),
@@ -941,10 +1167,10 @@ fn a_route_that_leaves_no_binary_exits_non_zero_naming_the_repair() {
         run.stderr()
     );
     let stderr = run.stderr();
-    assert_names_the_executable(&stderr, " is missing after the install", &exe);
+    assert_names_the_executable(&stderr, " is missing after the install", &current);
     assert!(
-        stderr.contains("npm install -g @haksolot/ank@9000.10.0 --prefer-online"),
-        "the refusal does not name the npm command that repairs it:\n{stderr}"
+        stderr.contains("-> brew upgrade haksolot/ank/ank"),
+        "the refusal does not name the brew command that repairs it:\n{stderr}"
     );
 }
 
