@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 
 /// A perimeter path in the one form globs are written in: `/`-separated,
 /// relative to the repository root, no `.` and no `..` left in it.
@@ -55,9 +55,87 @@ pub fn normalize_path(path: &str) -> Option<String> {
 /// Validates a scope's globs without building a matcher.
 pub fn validate_globs(globs: &[String]) -> Result<()> {
     for g in globs {
-        Glob::new(g).map_err(|_| Error::InvalidGlob(g.clone()))?;
+        compile(g)?;
     }
     Ok(())
+}
+
+/// What one scope entry, or one verifier input, compiles to: the glob as
+/// written, and once more with each bracket group read as the characters
+/// written when it holds one (ADR-1887d0e68e51).
+///
+/// **An empty alternative is the bare name**: `go.mod{,.jinja}` covers
+/// `go.mod`, which is what bash expands and what its author meant. The glob
+/// library refused that reading by default, so the entry was accepted and bound
+/// less than it said (#862).
+///
+/// **A bracket group is read twice**, because a backslash cannot escape it:
+/// [`normalize_path`] turns a backslash into a separator, which is what Windows
+/// completion types, so `app/\[id\]/**` was never a way to name the directory
+/// `[id]` (#874). The second reading needs no tree, so matching still reads
+/// none; its cost is an over-match nobody will meet, `src/[ab].rs` also
+/// covering a file literally named `[ab].rs`.
+///
+/// A backslash is a separator here as everywhere else, never an escape.
+fn compile(g: &str) -> Result<Vec<Glob>> {
+    let invalid = |_| Error::InvalidGlob(g.to_string());
+    let build = |text: &str| {
+        GlobBuilder::new(text)
+            .empty_alternates(true)
+            .backslash_escape(false)
+            .build()
+    };
+    let written = g.replace('\\', "/");
+    let mut out = vec![build(&written).map_err(invalid)?];
+    if let Some(literal) = brackets_literal(&written) {
+        out.push(build(&literal).map_err(invalid)?);
+    }
+    Ok(out)
+}
+
+/// `glob` with each bracket group made literal, each of its characters that a
+/// glob reads specially wrapped in a class of its own: `[id]` becomes
+/// `[[]id[]]`. `None` when it holds no bracket group, so a glob with none is
+/// compiled once.
+fn brackets_literal(glob: &str) -> Option<String> {
+    let chars: Vec<char> = glob.chars().collect();
+    let mut out = String::with_capacity(glob.len() * 2);
+    let mut found = false;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            // A class opens on `[`, may negate with `!` or `^`, takes a `]`
+            // right after that as a member, and closes on the next `]`.
+            let mut j = i + 1;
+            if j < chars.len() && (chars[j] == '!' || chars[j] == '^') {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == ']' {
+                j += 1;
+            }
+            while j < chars.len() && chars[j] != ']' {
+                j += 1;
+            }
+            if j < chars.len() {
+                for &c in &chars[i..=j] {
+                    match c {
+                        '*' | '?' | '[' | ']' | '{' | '}' => {
+                            out.push('[');
+                            out.push(c);
+                            out.push(']');
+                        }
+                        c => out.push(c),
+                    }
+                }
+                found = true;
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    found.then_some(out)
 }
 
 /// A compiled set of globs. This is the only mechanism attaching entities to
@@ -70,7 +148,9 @@ impl ScopeSet {
     pub fn new(globs: &[String]) -> Result<Self> {
         let mut b = GlobSetBuilder::new();
         for g in globs {
-            b.add(Glob::new(g).map_err(|_| Error::InvalidGlob(g.clone()))?);
+            for glob in compile(g)? {
+                b.add(glob);
+            }
         }
         let set = b.build().map_err(|e| Error::InvalidGlob(e.to_string()))?;
         Ok(ScopeSet { set })
@@ -115,10 +195,12 @@ pub fn live_globs(globs: &[String], paths: &[String]) -> (Vec<bool>, Vec<bool>) 
     // report one entity's answer against another entity's glob.
     let mut compiled: Vec<usize> = Vec::with_capacity(globs.len());
     for (i, g) in globs.iter().enumerate() {
-        match Glob::new(g) {
-            Ok(glob) => {
-                b.add(glob);
-                compiled.push(i);
+        match compile(g) {
+            Ok(readings) => {
+                for glob in readings {
+                    b.add(glob);
+                    compiled.push(i);
+                }
             }
             Err(_) => invalid[i] = true,
         }

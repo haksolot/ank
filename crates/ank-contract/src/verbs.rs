@@ -2367,7 +2367,11 @@ pub const COMMANDS: &[CommandSpec] = &[
             refuses(ExitCode::Generic, "no path given, and this verb answers about one"),
             OUTSIDE_THE_REPOSITORY,
         ],
-        notes: &["reads the declared peers as context does: an ADR a peer binds this path with is listed among the ADR as <id>@<peer>"],
+        notes: &[
+            "reads the declared peers as context does: an ADR a peer binds this path with is listed among the ADR as <id>@<peer>",
+            "a scope entry, and a verifier's inputs, is a glob: * and ? within a name, ** across directories, {a,b} for alternatives, an empty one being the bare name, so go.mod{,.jinja} covers go.mod and go.mod.jinja, and [ab] for one character of a class, a bracket group also covering the path it spells, so app/[id]/** covers the directory named [id]",
+            "a backslash in a scope is a separator and never an escape, stored as /",
+        ],
         refuses_globals: &[],
         output: &[one(&[f("path", Type::Str), f("total", Type::Num), f("adr", Type::Array(ROW)), f("specs", Type::Array(ROW)), f("tasks", Type::Array(ROW))])],
         owner_task: None,
