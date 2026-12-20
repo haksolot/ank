@@ -1736,7 +1736,7 @@ fn dispatch(
     if inv.command == "hooks" {
         return crate::hooks::run(&inv, cwd, out);
     }
-    // The eighth, for the seventh's reason (ADR-64f32c74a0f9). What `update`
+    // The eighth, for the seventh's reason (ADR-35a57bfe4cde). What `update`
     // answers about is this binary and the releases published of it, and a
     // binary that could only learn it is behind from inside a corpus would go
     // quiet in exactly the directory a person updates from.

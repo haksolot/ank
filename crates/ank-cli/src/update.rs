@@ -1,5 +1,5 @@
 //! `update`: whether a newer release of this binary exists, and the route that
-//! installs it (ADR-64f32c74a0f9, §4).
+//! installs it (ADR-35a57bfe4cde, §4).
 //!
 //! **Only this verb reaches the network for the question.** No other verb
 //! checks for a newer release or announces one: a notice printed by every verb
@@ -111,7 +111,7 @@ pub fn run(inv: &Invocation, cwd: &Path, out: &mut dyn Write) -> Result<ExitCode
 /// Restores the ratification refs the corpus around `cwd` names and has lost,
 /// before anything about releases (ADR-5e47007a75be, TASK-6e3f8f0049e9).
 ///
-/// **Local, and it installs nothing**, which is what keeps ADR-64f32c74a0f9
+/// **Local, and it installs nothing**, which is what keeps ADR-35a57bfe4cde
 /// whole: the objects are read from this repository and no network is asked.
 /// It runs with or without `--check`, and before the release half, so a
 /// release half that then refuses -- a binary under a cargo target directory
@@ -169,7 +169,7 @@ fn installer_url(version: Version, file: &str) -> String {
 const NPM_PACKAGE: &str = "@haksolot/ank";
 
 /// The route that placed a binary, and so the one that replaces it
-/// (ADR-64f32c74a0f9).
+/// (ADR-35a57bfe4cde).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Route {
     /// Inside the npm package's tree: npm owns the file, and replacing it
@@ -522,7 +522,7 @@ fn set_aside(exe: &Path, route: &Route) -> Result<Option<PathBuf>> {
 
 /// The one line naming `ank skills --install`, when the binary now at `exe`
 /// carries another skill revision than this one. It is never run from here
-/// (ADR-64f32c74a0f9): it chains npx and the network behind a verb that was
+/// (ADR-35a57bfe4cde): it chains npx and the network behind a verb that was
 /// asked to update a binary.
 ///
 /// **A binary that does not answer `--version` is the update failing**, at 9,

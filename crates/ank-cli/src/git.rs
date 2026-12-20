@@ -683,7 +683,7 @@ pub const NO_PROMPT: [(&str, &str); 2] =
 
 /// Every tag `repository` holds, by name, peeled tags excluded (`--refs`).
 ///
-/// The one read `update` makes (ADR-64f32c74a0f9), and the only `ls-remote` in
+/// The one read `update` makes (ADR-35a57bfe4cde), and the only `ls-remote` in
 /// the tool that names a repository rather than `origin`: what it asks about is
 /// where releases are published, not the corpus this clone coordinates through.
 /// [`NO_PROMPT`] because a verb that asks nothing must not let git ask for
