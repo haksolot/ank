@@ -39,7 +39,8 @@ claim rewrites it the same way each time.
 
 For every verifier at every step it prints one row: the step, the verifier,
 ran, reused, skipped (ank verify did not select it), not-declared (the task
-does not list it) or not-run; the reason a run was not reused; the seconds ank
+does not list it), killed (it started, and was stopped when another failed),
+unreported (ank stopped reporting at a failure before naming it) or not-run; the reason a run was not reused; the seconds ank
 printed for it; the rustc processes it started, counted by a RUSTC_WRAPPER that
 logs the ANK_VERIFIER ank sets for every run; and the git processes it started,
 attributed through GIT_TRACE2_EVENT with GIT_TRACE2_ENV_VARS=ANK_VERIFIER. Two
@@ -92,6 +93,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 # ---------------------------------------------------------------------------
@@ -402,11 +404,59 @@ def compare(base, other, steps, only=None):
 # The run
 # ---------------------------------------------------------------------------
 
-WRAPPER = """#!/bin/sh
-printf '%s\\n' "${ANK_VERIFIER:-}" >> "$VC_RUSTC_LOG"
-if [ -n "${VC_INNER_WRAPPER:-}" ]; then exec "$VC_INNER_WRAPPER" "$@"; fi
-exec "$@"
+# Python and not sh: cargo hands rustc CARGO_BIN_EXE_<bin>, a bin name may
+# carry a '-', and dash drops a variable whose name is not an identifier when it
+# execs, so an sh wrapper broke the very builds it counted.
+WRAPPER = """#!{python}
+import os, sys
+fd = os.open(os.environ["VC_RUSTC_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+os.write(fd, (os.environ.get("ANK_VERIFIER", "") + "\\n").encode())
+os.close(fd)
+inner = os.environ.get("VC_INNER_WRAPPER", "")
+argv = ([inner] if inner else []) + sys.argv[1:]
+os.execvp(argv[0], argv)
 """
+
+
+def write_wrapper(bindir):
+    """Writes the counting RUSTC_WRAPPER into `bindir` and returns its path."""
+    os.makedirs(bindir, exist_ok=True)
+    path = os.path.join(bindir, "rustc-count")
+    with open(path, "w") as f:
+        f.write(WRAPPER.format(python=sys.executable))
+    os.chmod(path, 0o755)
+    return path
+
+
+class Keeper(threading.Thread):
+    """Hard-links every ank-verify-*.out that appears in `tmp` into `dest`
+    while a step runs: ank removes a verifier's output when it ends, and ank
+    verify keeps none of a failure."""
+
+    def __init__(self, tmp, dest):
+        super().__init__(daemon=True)
+        self.tmp, self.dest, self.stop = tmp, dest, threading.Event()
+
+    def run(self):
+        while not self.stop.is_set():
+            self.sweep()
+            self.stop.wait(0.2)
+        self.sweep()
+
+    def sweep(self):
+        try:
+            names = os.listdir(self.tmp)
+        except OSError:
+            return
+        for n in names:
+            if n.startswith("ank-verify-") and n.endswith(".out"):
+                target = os.path.join(self.dest, n)
+                if not os.path.exists(target):
+                    os.makedirs(self.dest, exist_ok=True)
+                    try:
+                        os.link(os.path.join(self.tmp, n), target)
+                    except OSError:
+                        pass
 
 TSV_HEADER = "step\tverifier\tstatus\treason\tseconds\trustc\tgit"
 
@@ -471,11 +521,7 @@ class Bench:
             check=True,
         ).stdout.strip()
         os.makedirs(self.env["TMPDIR"], exist_ok=True)
-        os.makedirs(os.path.join(self.wd, "bin"), exist_ok=True)
-        self.wrapper = os.path.join(self.wd, "bin", "rustc-count")
-        with open(self.wrapper, "w") as f:
-            f.write(WRAPPER)
-        os.chmod(self.wrapper, 0o755)
+        self.wrapper = write_wrapper(os.path.join(self.wd, "bin"))
 
         subprocess.run(["git", "clone", "-q", src, self.clone], env=self.env, check=True)
         self.git("fetch", "-q", "origin", "+refs/ank/*:refs/ank/*")
@@ -610,6 +656,9 @@ class Bench:
         )
         before = read_registry(self.registry)
         now = int(time.time())
+        kept = os.path.join(self.wd, "kept", f"{self.args.label}-{n}")
+        keeper = Keeper(self.env["TMPDIR"], kept)
+        keeper.start()
         t0 = time.monotonic()
         r = subprocess.run(
             [self.args.ank, *argv],
@@ -620,6 +669,12 @@ class Bench:
             text=True,
         )
         wall = time.monotonic() - t0
+        keeper.stop.set()
+        keeper.join()
+        # What done keeps of a failure, whole, before the next pass removes it.
+        output = os.path.join(os.path.dirname(self.registry), "output")
+        if os.path.isdir(output):
+            shutil.copytree(output, os.path.join(kept, "output"), dirs_exist_ok=True)
         after = read_registry(self.registry)
         with open(os.path.join(self.wd, f"{self.args.label}-{n}.out"), "w") as f:
             f.write(r.stdout)
@@ -642,6 +697,13 @@ class Bench:
                 status, verdict, secs = "ran", "unprinted", None
             elif verb == "done" and name not in self.task_verify:
                 status, verdict, secs = "not-declared", "", None
+            elif rustc.get(name) or git2.get(name):
+                # Started, then stopped when another verifier failed: no
+                # answer, no entry, and nothing printed.
+                status, verdict, secs = "killed", "", None
+            elif r.returncode != 0:
+                # ank stopped reporting at the first failure.
+                status, verdict, secs = "unreported", "", None
             else:
                 status, verdict, secs = "not-run", "", None
             reason = ""
@@ -660,7 +722,7 @@ class Bench:
         self.rows.append(row)
         secs = "-" if row.seconds is None else f"{row.seconds:.1f}s"
         say(
-            f"  {row.step:>2}  {row.verifier:<24} {row.status:<13} {row.reason:<24} "
+            f"  {row.step:>2}  {row.verifier:<24} {row.status:<13} {row.reason:<30} "
             f"{secs:>9}  rustc {row.rustc:>5}  git {row.git:>6}"
         )
 

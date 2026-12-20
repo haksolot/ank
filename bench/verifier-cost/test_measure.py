@@ -229,6 +229,26 @@ class Counts(unittest.TestCase):
         self.assertEqual(m.count_trace2("/nonexistent"), {})
 
 
+class Wrapper(unittest.TestCase):
+    def test_passes_every_variable_through_and_logs_the_verifier(self):
+        # Cargo hands rustc CARGO_BIN_EXE_<bin>, and a bin may carry a '-':
+        # dash drops such a name on exec, which made the first run of this
+        # script fail to compile the integration tests it was measuring.
+        import subprocess
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+            wrapper = m.write_wrapper(os.path.join(d, "bin"))
+            log = os.path.join(d, "rustc.log")
+            env = dict(os.environ, VC_RUSTC_LOG=log, VC_INNER_WRAPPER="", ANK_VERIFIER="core")
+            env["CARGO_BIN_EXE_entity-fields"] = "/x/entity-fields"
+            out = subprocess.run(
+                [wrapper, sys.executable, "-c", "import os; print(os.environ['CARGO_BIN_EXE_entity-fields'])"],
+                env=env, stdout=subprocess.PIPE, text=True, check=True,
+            ).stdout
+            self.assertEqual(out.strip(), "/x/entity-fields")
+            self.assertEqual(m.count_rustc(log), {"core": 1})
+
+
 class Durations(unittest.TestCase):
     def test_units(self):
         self.assertEqual(m.parse_duration("24h"), 86400)

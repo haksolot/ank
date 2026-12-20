@@ -11,7 +11,9 @@ run was not reused. It learns every verifier from that repository's
 under `/tmp`: the script clones there, builds there (one empty build directory
 per worktree), and points every child's `TMPDIR` at `<dir>/tmp`. The clone and
 its worktrees are removed at the end unless `--keep`; the table stays, as
-`<dir>/<label>.tsv`, beside what ank printed at each step, `<dir>/<label>-<n>.out`.
+`<dir>/<label>.tsv`, beside what ank printed at each step,
+`<dir>/<label>-<n>.out`, and every verifier's own output, hard-linked while it
+ran, under `<dir>/kept/<label>-<n>/`.
 
 The eight steps, the columns and the reasons are described at the top of
 `measure.py`. Counts are the measure: rustc processes through a counting
