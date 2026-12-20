@@ -5,7 +5,7 @@ slug: storage-and-search
 title: Storage and search
 created: 2026-12-20T13:22:06Z
 author: claude-code/opus-5.5+task-b21c-specs
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/src/store.rs
   - crates/ank-cli/src/index.rs
@@ -13,8 +13,13 @@ scope:
   - crates/ank-cli/src/config.rs
 references: [SPEC-a13982bca401, SPEC-49a0cb7a7bea, ADR-467ce7e9cda1, ADR-1556aaffe0c5, ADR-3abc4b33153f, ADR-3db9735a7036, ADR-eae4a2a41862, ADR-62243a3a8ab5]
 supersedes: SPEC-3252ad5a72e3
+ratified: 6c9e9ea155fe
+anchor: b6b897748f70aacdd4bf76f4cee55daa40480452
+verified:
+  - by: haksolot@vmi3223161
+    at: 2026-12-20T14:37:40Z
 schema: 4
-version: 1
+version: 2
 ---
 
 One of the ten documents that carry the Ank specification (ADR-5a690829388d).
