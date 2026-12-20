@@ -40,14 +40,19 @@ claim rewrites it the same way each time.
 For every verifier at every step it prints one row: the step, the verifier,
 ran, reused, skipped (ank verify did not select it), not-declared (the task
 does not list it), killed (it started, and was stopped when another failed),
-unreported (ank stopped reporting at a failure before naming it) or not-run; the reason a run was not reused; the seconds ank
-printed for it; the rustc processes it started, counted by a RUSTC_WRAPPER that
-logs the ANK_VERIFIER ank sets for every run; and the git processes it started,
-attributed through GIT_TRACE2_EVENT with GIT_TRACE2_ENV_VARS=ANK_VERIFIER. Two
-more rows per step: "(ank itself)", the processes no verifier started, and
-"(step)", the wall seconds this script measured around ank, every rustc, and
-every git process counted from GIT_TRACE at an absolute path (one
-"trace: built-in:" line per process).
+unreported (ank stopped reporting at a failure before naming it) or not-run;
+the reason a run was not reused; the seconds ank printed for it; and the rustc
+processes it started, counted by a RUSTC_WRAPPER that logs the ANK_VERIFIER ank
+sets for every run. One more row per step, "(step)": the wall seconds this
+script measured around ank, every rustc, and every git process, counted from
+GIT_TRACE at an absolute path (one "trace: built-in:" line per process),
+verifiers' and ank's own together.
+
+Git processes are not attributed to a verifier, and GIT_TRACE is the only
+trace set: GIT_TRACE2_EVENT, which could attribute them, makes git export
+GIT_TRACE2_PARENT_* to its children, and a suite that compares the environment
+two gits were given fails on it. A test that removes GIT_TRACE for its own
+gits, or sets its own, hides those from the count, which is a floor.
 
 The reason is derived from the registry under <git-common-dir>/ank/runs/, read
 before and after the step, never from the scenario: the entry the run wrote,
@@ -346,23 +351,6 @@ def count_git_trace(path):
     return n
 
 
-def count_trace2(path):
-    """ANK_VERIFIER value -> git processes, "" for those no verifier started."""
-    starts = set()
-    owner = {}
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if '"event":"start"' in line:
-                    starts.add(json.loads(line)["sid"])
-                elif '"param":"ANK_VERIFIER"' in line:
-                    ev = json.loads(line)
-                    owner[ev["sid"]] = ev.get("value", "")
-    except OSError:
-        pass
-    return dict(collections.Counter(owner.get(s, "") for s in starts))
-
-
 def parse_duration(text):
     t = text.strip()
     units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -641,8 +629,7 @@ class Bench:
         os.makedirs(traces, exist_ok=True)
         rustc_log = os.path.join(traces, f"{self.args.label}-{n}.rustc")
         trace = os.path.join(traces, f"{self.args.label}-{n}.git")
-        trace2 = os.path.join(traces, f"{self.args.label}-{n}.git2")
-        for p in (rustc_log, trace, trace2):
+        for p in (rustc_log, trace):
             if os.path.exists(p):
                 os.remove(p)
         env = dict(self.env)
@@ -651,8 +638,6 @@ class Bench:
             VC_RUSTC_LOG=rustc_log,
             VC_INNER_WRAPPER=self.inner_wrapper,
             GIT_TRACE=trace,
-            GIT_TRACE2_EVENT=trace2,
-            GIT_TRACE2_ENV_VARS="ANK_VERIFIER",
         )
         before = read_registry(self.registry)
         now = int(time.time())
@@ -681,9 +666,8 @@ class Bench:
 
         printed = parse_ank_output(r.stdout)
         rustc = count_rustc(rustc_log)
-        git2 = count_trace2(trace2)
         git_total = count_git_trace(trace)
-        for p in (rustc_log, trace, trace2):
+        for p in (rustc_log, trace):
             if os.path.exists(p):
                 os.remove(p)
 
@@ -697,7 +681,7 @@ class Bench:
                 status, verdict, secs = "ran", "unprinted", None
             elif verb == "done" and name not in self.task_verify:
                 status, verdict, secs = "not-declared", "", None
-            elif rustc.get(name) or git2.get(name):
+            elif rustc.get(name):
                 # Started, then stopped when another verifier failed: no
                 # answer, no entry, and nothing printed.
                 status, verdict, secs = "killed", "", None
@@ -711,8 +695,7 @@ class Bench:
                 reason = derive_reason(name, v.inputs, before, after, mode, now, self.max_age)
                 if verdict == "FAILED":
                     reason += " (failed)"
-            self.add(Row(label, name, status, reason, secs, rustc.get(name, 0), git2.get(name, 0)))
-        self.add(Row(label, "(ank itself)", "", "", None, rustc.get("", 0), git2.get("", 0)))
+            self.add(Row(label, name, status, reason, secs, rustc.get(name, 0), None))
         self.add(Row(label, "(step)", "", "", round(wall, 1), sum(rustc.values()), git_total))
         self.wall[label] = wall
         self.exit[label] = r.returncode
@@ -723,7 +706,7 @@ class Bench:
         secs = "-" if row.seconds is None else f"{row.seconds:.1f}s"
         say(
             f"  {row.step:>2}  {row.verifier:<24} {row.status:<13} {row.reason:<30} "
-            f"{secs:>9}  rustc {row.rustc:>5}  git {row.git:>6}"
+            f"{secs:>9}  rustc {row.rustc:>5}  git {'-' if row.git is None else row.git:>6}"
         )
 
     # -- the scenario --------------------------------------------------------
@@ -816,7 +799,7 @@ class Bench:
             f.write(TSV_HEADER + "\n")
             for r in self.rows:
                 secs = "" if r.seconds is None else f"{r.seconds}"
-                f.write("\t".join([r.step, r.verifier, r.status, r.reason, secs, str(r.rustc), str(r.git)]) + "\n")
+                f.write("\t".join([r.step, r.verifier, r.status, r.reason, secs, str(r.rustc), "" if r.git is None else str(r.git)]) + "\n")
         say(f"table: {path}")
 
     def print_compare(self):
@@ -842,7 +825,7 @@ def read_tsv(path):
         next(f)
         for line in f:
             step, verifier, status, reason, secs, rustc, git = line.rstrip("\n").split("\t")
-            rows.append(Row(step, verifier, status, reason, float(secs) if secs else None, int(rustc), int(git)))
+            rows.append(Row(step, verifier, status, reason, float(secs) if secs else None, int(rustc), int(git) if git else None))
     return rows
 
 

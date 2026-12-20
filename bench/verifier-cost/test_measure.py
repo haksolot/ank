@@ -209,24 +209,9 @@ class Counts(unittest.TestCase):
                 )
             self.assertEqual(m.count_git_trace(p), 2)
 
-    def test_trace2_attributes_processes_to_verifiers(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
-            p = os.path.join(d, "trace2")
-            with open(p, "w") as f:
-                f.write(
-                    '{"event":"start","sid":"a"}\n'
-                    '{"event":"start","sid":"a/b"}\n'
-                    '{"event":"def_param","sid":"a/b","param":"ANK_VERIFIER","value":"core"}\n'
-                    '{"event":"start","sid":"c"}\n'
-                    '{"event":"def_param","sid":"c","param":"ANK_VERIFIER","value":"core"}\n'
-                    '{"event":"def_param","sid":"c","param":"OTHER","value":"x"}\n'
-                )
-            self.assertEqual(m.count_trace2(p), {"": 1, "core": 2})
-
     def test_missing_logs_count_nothing(self):
         self.assertEqual(m.count_rustc("/nonexistent"), {})
         self.assertEqual(m.count_git_trace("/nonexistent"), 0)
-        self.assertEqual(m.count_trace2("/nonexistent"), {})
 
 
 class Wrapper(unittest.TestCase):
