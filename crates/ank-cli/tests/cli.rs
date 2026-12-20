@@ -7550,6 +7550,71 @@ fn a_lapsed_claim_taken_over_is_refused_with_the_new_holder_named() {
     );
 }
 
+/// A verifier that rewrites the claim ref of [`ID`] while `done` waits on it,
+/// replacing the line `field: ...` with `field: value`: the record another
+/// writer leaves on the ref between the read `done` starts from and the
+/// completion it ends on.
+fn verifier_rewriting_the_claim(field: &str, value: &str) -> String {
+    format!(
+        "verifiers:\n  ok:\n    run: 'o=$(git cat-file -p refs/ank/claims/{ID} \
+         | sed \"s/^{field}: .*/{field}: {value}/\" | git hash-object -w --stdin) \
+         && git update-ref refs/ank/claims/{ID} \"$o\"'\n"
+    )
+}
+
+/// Taken over while the verifiers ran, the task is not this agent's to finish
+/// (#863). `complete` used to take its compare-and-swap witness from a fresh
+/// read of the ref, so whatever another agent had written there since `done`
+/// started was the expected value: the swap won, the task file was written
+/// done, and the new holder's live claim was replaced by this agent's
+/// completion with nothing said.
+#[test]
+fn a_claim_taken_over_while_the_verifiers_run_is_neither_finished_nor_overwritten() {
+    let r = Repo::new().with_verifiers(&verifier_rewriting_the_claim("holder", "codex@host-9"));
+    r.seed_task_with(ID, Some("A verifiable criterion."), &["ok"]);
+    assert_eq!(code(&r.ank("claude-code@ank", &["claim", ID])), 0);
+
+    let out = r.ank("claude-code@ank", &["done"]);
+    let said = format!("{}{}", stdout(&out), stderr(&out));
+    assert_eq!(code(&out), 4, "{said}");
+    assert!(
+        said.contains("codex@host-9"),
+        "the new holder is not named: {said}"
+    );
+    assert!(
+        !r.task_text(ID).contains("status: done"),
+        "done finished a task taken over under it:\n{}",
+        r.task_text(ID)
+    );
+    let record = r.claim_ref(ID).expect("the ref survived");
+    assert!(
+        record.contains("holder: codex@host-9") && !record.contains("completed:"),
+        "the new holder's claim was overwritten:\n{record}"
+    );
+}
+
+/// The other side of the same check: the ref moving under `done` is not by
+/// itself a takeover. A renewal by the holder -- `ank log` from another shell
+/// while the suite runs -- rewrites the record with the same holder and the
+/// same `claimed`, and the close goes through.
+#[test]
+fn a_claim_renewed_by_its_holder_while_the_verifiers_run_still_closes() {
+    let r = Repo::new().with_verifiers(&verifier_rewriting_the_claim(
+        "expires",
+        "2099-01-01T00:00:00Z",
+    ));
+    r.seed_task_with(ID, Some("A verifiable criterion."), &["ok"]);
+    assert_eq!(code(&r.ank("claude-code@ank", &["claim", ID])), 0);
+
+    let out = r.ank("claude-code@ank", &["done"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        r.task_text(ID).contains("status: done"),
+        "{}",
+        r.task_text(ID)
+    );
+}
+
 /// The task offered as another thing to take is one whose ref is free, and a
 /// live claim someone else holds is not free (§7).
 ///
