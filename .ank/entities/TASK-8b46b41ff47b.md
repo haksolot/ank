@@ -5,7 +5,7 @@ slug: every-row-of-find-json-carries-a-revision-that-c
 title: Every row of find --json carries a revision that changes when the entity or one of its log entries changes, and only then
 created: 2026-12-20T00:58:46Z
 author: haksolot@vmi3223161
-status: in_progress
+status: done
 scope:
   - crates/ank-contract/src/verbs.rs
   - crates/ank-cli/src/commands.rs
@@ -21,8 +21,51 @@ done_criteria: |
 criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
+proof:
+  - type: test
+    ref: local/e3b0c44298fc@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: fmt-check@695ca51e4ab9
+    via: verifier
+  - type: test
+    ref: local/efd897f5c7b4@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: test-ank-core@835b758e7ce5
+    via: verifier
+  - type: test
+    ref: local/40314aa0b3db@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: test-ank-contract@0af4f641583a
+    via: verifier
+  - type: test
+    ref: local/97126211deff@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: test-ank-daemon@5bd3959f3ef9
+    via: verifier
+  - type: test
+    ref: local/654fe625eb7a@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: test-ank-mcp@9352d5d025bc
+    via: verifier
+  - type: test
+    ref: local/0f6d4c253ab5@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: test-ank-tui@d5ab50cd6075
+    via: verifier
+  - type: test
+    ref: local/d5d31033e227@eb63bd8
+    tree: scope/db1acbc7b344
+    criteria: 9e071cd7df76
+    verifier: test-ank-cli@f3a5da7d2d74
+    via: verifier
 schema: 4
-version: 5
+version: 6
 ---
 
 Issue #893, point 3. With a revision per row, a client refreshes with one find and one show of the ids whose revision moved, instead of one show per entity. The corpus-wide hash find already prints says that something changed, not what. ADR-6fd69efb629c: a row gains a field, the version does not move.
