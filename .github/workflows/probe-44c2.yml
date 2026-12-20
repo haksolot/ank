@@ -15,13 +15,13 @@ jobs:
         include:
           - variant: alone-cargo
             minutes: 6
-            run: cargo test --locked -p ank-cli --test integration --target x86_64-pc-windows-msvc -- --exact watch_remote::a_remote_that_never_answers_is_not_fetched_and_the_next_corpus_is_still_mirrored --nocapture
+            run: "cargo test --locked -p ank-cli --test integration --target x86_64-pc-windows-msvc -- --exact watch_remote::a_remote_that_never_answers_is_not_fetched_and_the_next_corpus_is_still_mirrored --nocapture"
           - variant: module-cargo
             minutes: 10
-            run: cargo test --locked -p ank-cli --test integration --target x86_64-pc-windows-msvc -- watch_remote::
+            run: "cargo test --locked -p ank-cli --test integration --target x86_64-pc-windows-msvc -- watch_remote::"
           - variant: release-step
             minutes: 70
-            run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
+            run: "cargo test --locked --workspace --target x86_64-pc-windows-msvc"
     steps:
       - uses: actions/checkout@v5
       - name: toolchain
