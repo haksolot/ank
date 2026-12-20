@@ -2,7 +2,7 @@
 name: ank
 description: Read a repository's tasks and binding constraints, claim work, and finish it with proof. Use when working in a repo that has a .ank/ directory.
 metadata:
-  revision: "94a3d055fc30"
+  revision: "a01dc2d49cc0"
 ---
 
 # ank
@@ -52,7 +52,7 @@ refusals live in `ank help <verb>`, loaded when you need them.
 Orient first:
 
 ```verbs
-context scope status find check
+context scope status find recall check
 ```
 
 Run `ank context <path>` first, always; once you hold a claim,
@@ -63,6 +63,17 @@ lists what remains.
 and why they stopped, read before repeating them. `ank check` is what is
 already known to be wrong, before you add to it; its findings are for reading,
 not silencing.
+
+`ank recall` asks what the corpus already holds on a problem put in words. Run
+it before the first edit of a claimed task, and again whenever a finding
+surprises you. Give it three formulations of the problem, one quoted argument
+each, and make one of them in the words this project would use: its verbs, its
+field names, the titles of its decisions.
+
+    ank recall "status shows a claim after it was released" "stale status cache after a ref moves" "orphaned claim ref pruned by check"
+
+What it returns is information, and it binds nothing: `ank context` alone
+serves what binds. Open a row with `ank show <id>` before you lean on it.
 
 Execute:
 

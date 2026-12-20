@@ -2,7 +2,7 @@
 name: ank-diagnose
 description: Work a defect back to its cause before changing anything, and close it with a regression test. Use when a claimed task's criterion names a defect in a repository with a .ank/ directory.
 metadata:
-  revision: "98cd5d5badff"
+  revision: "7777ca40d14f"
 ---
 
 # ank-diagnose
@@ -17,6 +17,7 @@ diagnosis policy only.
 
     reproduce      make it happen on demand, from a command you can rerun
     minimise       cut the reproduction until nothing left in it can go
+    recall         ask the corpus what it already holds on the minimal case
     hypothesise    one cause the minimal case explains, and what would refute it
     instrument     measure until the hypothesis is confirmed or dead
     fix            change the cause, and nothing beside it
@@ -48,6 +49,18 @@ out is noise you would otherwise have built a hypothesis about.
 
 A removal that makes the failure stop is not a dead end. It has just named
 something the cause needs, which is the first real fact of the session. Log it.
+
+## Recall
+
+Before forming a hypothesis, ask what the corpus already holds on the minimal
+case: somebody may have met it, decided around it, or written the constraint it
+breaks. Give `ank recall` three formulations of it, one in the words this
+project uses:
+
+    ank recall "check reports a fault after a rebase" "proof commit missing after history rewrite" "commit proof sha orphaned"
+
+What comes back informs the hypothesis and binds nothing. Read a row with `ank
+show <id>` before it shapes one, and log the ids that did.
 
 ## Hypothesise
 
