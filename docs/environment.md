@@ -45,6 +45,7 @@ The test suite sets these to observe the binary. They are not an interface, and 
 
 | Variable | Read by | What it changes |
 |---|---|---|
+| `ANK_WATCH_DECLARE_GATE` | `ank init`, `ank watch` | a directory where adding to `watch.yml` marks `<pid>.blocked` when another process holds the declaration, and `<pid>.read` once the file is read, then waits for `<pid>.go` before writing it back |
 | `ANK_INDEX_BUSY_MS` | every verb that opens the index | how long, in milliseconds, a connection waits on an index another process holds locked; unset, five seconds |
 | `ANK_INDEX_STEPS` | every verb that writes the index | a file the SQLite steps a refresh executed are written to |
 | `ANK_INDEX_REFRESHED` | every verb that opens the index | a file every refresh appends what it hashed and reindexed to |

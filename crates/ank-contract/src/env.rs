@@ -56,6 +56,7 @@ pub const ANK_INDEX_STEPS: &str = "ANK_INDEX_STEPS";
 pub const ANK_INDEX_REFRESHED: &str = "ANK_INDEX_REFRESHED";
 pub const ANK_TRACE_READS: &str = "ANK_TRACE_READS";
 pub const ANK_WATCH_DECLARE: &str = "ANK_WATCH_DECLARE";
+pub const ANK_WATCH_DECLARE_GATE: &str = "ANK_WATCH_DECLARE_GATE";
 pub const ANK_MCP_CALL_SECONDS: &str = "ANK_MCP_CALL_SECONDS";
 
 /// Whether `ank init` and `ank watch` may add the checkout they run in to
@@ -257,6 +258,14 @@ pub const VARIABLES: &[Variable] = &[
                   unset or anything else, `init` declares a checkout that has a commit, and \
                   `watch` declares the checkout it is started in",
         interface: true,
+    },
+    Variable {
+        name: ANK_WATCH_DECLARE_GATE,
+        read_by: "`ank init`, `ank watch`",
+        changes: "a directory where adding to `watch.yml` marks `<pid>.blocked` when another \
+                  process holds the declaration, and `<pid>.read` once the file is read, then \
+                  waits for `<pid>.go` before writing it back",
+        interface: false,
     },
     Variable {
         name: ANK_MCP_CALL_SECONDS,
