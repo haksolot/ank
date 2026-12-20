@@ -658,7 +658,22 @@ fn globals_line(globals: &[&'static FlagSpec], with_short: bool) -> String {
 /// would not terminate. `tasks` is followed by `tasks.id` and `tasks.title`, in
 /// the order the document emits them, so a reader walking the list top to bottom
 /// walks the document.
+///
+/// **An array whose rows are one of several shapes** publishes each shape in
+/// turn under its one path, every row of it carrying the `when` that names the
+/// alternative, and `null` everywhere else (TASK-a28199e148a1). The path stays
+/// the document's, `entities.id` under every alternative, because it is the
+/// key a client reads; the `when` is what tells the four `entities.id` rows of
+/// `show` apart, in the words the one-id documents already use.
 fn fields_json(prefix: &str, fields: &[ank_contract::shape::Field]) -> Vec<String> {
+    fields_json_when(prefix, fields, None)
+}
+
+fn fields_json_when(
+    prefix: &str,
+    fields: &[ank_contract::shape::Field],
+    when: Option<&str>,
+) -> Vec<String> {
     let mut rows = Vec::new();
     for field in fields {
         let name = match prefix.is_empty() {
@@ -670,9 +685,13 @@ fn fields_json(prefix: &str, fields: &[ank_contract::shape::Field]) -> Vec<Strin
                 .str("name", &name)
                 .str("type", field.ty.name())
                 .bool("nullable", field.nullable)
+                .opt_str("when", when)
                 .finish(),
         );
-        rows.extend(fields_json(&name, field.ty.fields()));
+        rows.extend(fields_json_when(&name, field.ty.fields(), when));
+        for shape in field.ty.alternatives() {
+            rows.extend(fields_json_when(&name, shape.fields, shape.when));
+        }
     }
     rows
 }
@@ -861,6 +880,7 @@ fn verb_json(spec: &CommandSpec, kind: Option<&Kind>) -> String {
                 .str("name", "contract")
                 .str("type", "number")
                 .bool("nullable", false)
+                .null("when")
                 .finish()];
             fields.extend(fields_json("", shape.fields));
             Obj::new()
@@ -1966,10 +1986,12 @@ mod tests {
 
     #[test]
     fn an_extra_positional_is_refused_never_ignored() {
-        let err = parse(&argv(&["show", "8f3a", "51c2"])).unwrap_err();
+        // `claim` and not `show`, which takes several ids since
+        // TASK-a28199e148a1.
+        let err = parse(&argv(&["claim", "8f3a", "51c2"])).unwrap_err();
         assert_eq!(err.code, ExitCode::Generic);
         assert!(err.message.contains("51c2"), "{}", err.message);
-        assert_eq!(err.hint.as_deref(), Some("ank show <id>"));
+        assert_eq!(err.hint.as_deref(), Some("ank claim <id>"));
 
         // `log` accepts two: [<id>] <message>.
         assert_eq!(ok(&["log", "8f3a", "message"]).positionals.len(), 2);

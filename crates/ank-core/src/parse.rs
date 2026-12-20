@@ -227,6 +227,12 @@ pub fn parse_entity(input: &str) -> Result<Entity> {
     // The single place line endings are dealt with. A `---\r\n` reported as
     // "missing frontmatter" costs the reader an hour down the wrong path (§3),
     // so it never gets as far as the split.
+    //
+    // A byte order mark is read past, as CRLF is (TASK-6a817eb72301): a file
+    // an editor saved with one is the file it was, and a refusal claiming the
+    // `---` on its first line is missing sends the reader after the wrong byte.
+    // The serializer never writes it, so it goes on first rewrite.
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     parse_entity_lf(&normalise_line_endings(input))
 }
 
@@ -508,48 +514,105 @@ fn parse_log_fm(fm: &str, body: &str) -> Result<Log> {
 
 /// A scalar is emitted bare when that is unambiguous, quoted otherwise.
 /// Deliberately conservative: when in doubt, quote.
+///
+/// **What a bare value cannot carry is what YAML reads as something else**
+/// (TASK-6a817eb72301): a character it takes for a line break or refuses as
+/// unprintable, a tab where a space would open a comment or a mapping or be
+/// trimmed, and a spelling it reads as null or as a boolean. Each of those once
+/// left `created` printed over a file that read back otherwise or not at all.
 fn emit_scalar(s: &str) -> String {
     let plain_ok = !s.is_empty()
         && !s.contains('\n')
+        && !s.contains(needs_escape)
         && !s.contains(": ")
+        && !s.contains(":\t")
         && !s.ends_with(':')
         && !s.contains(" #")
+        && !s.contains("\t#")
         && !s.starts_with([
             '-', '?', ':', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '[', ']', '{',
-            '}', ',', ' ',
+            '}', ',', ' ', '\t',
         ])
-        && !s.ends_with(' ')
-        && !matches!(s, "null" | "~" | "true" | "false" | "yes" | "no")
+        && !s.ends_with([' ', '\t'])
+        && !matches!(
+            s,
+            "null"
+                | "Null"
+                | "NULL"
+                | "~"
+                | "true"
+                | "True"
+                | "TRUE"
+                | "false"
+                | "False"
+                | "FALSE"
+                | "yes"
+                | "no"
+        )
         && s.parse::<f64>().is_err();
     if plain_ok {
-        s.to_string()
-    } else {
-        let escaped = s
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n");
-        format!("\"{escaped}\"")
+        return s.to_string();
     }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if needs_escape(c) && (c as u32) <= 0xff => {
+                out.push_str(&format!("\\x{:02X}", c as u32));
+            }
+            c if needs_escape(c) => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
+/// A character a scalar carries only escaped: every control character but the
+/// tab, which YAML prints, the two Unicode separators it reads as line breaks,
+/// and the three code points it refuses as unprintable. The line feed is one
+/// of them and has an escape of its own.
+fn needs_escape(c: char) -> bool {
+    (c.is_control() && c != '\t')
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+        )
+}
+
+/// A literal block, two spaces of indent, with the indicators its value needs
+/// to read back as itself (TASK-6a817eb72301).
+///
+/// The chomping indicator records the trailing newlines: `|-` for none, `|` for
+/// exactly one, `|+` for more than one or for a value that is nothing but
+/// newlines, since `|` keeps a single one. YAML takes a block's indent from its
+/// first non-empty line, so a value whose first such line opens on a space or
+/// a tab declares the indent instead, `|2`: otherwise the next line, less
+/// indented than the first, ends the block, and a tab is refused outright.
 fn emit_block(out: &mut String, key: &str, value: &str) {
-    // `|` keeps the trailing newline; `|-` marks its absence.
-    if let Some(body) = value.strip_suffix('\n') {
-        out.push_str(key);
-        out.push_str(": |\n");
-        for line in body.split('\n') {
-            out.push_str("  ");
-            out.push_str(line);
-            out.push('\n');
-        }
+    let indent = if value.trim_start_matches('\n').starts_with([' ', '\t']) {
+        "2"
     } else {
-        out.push_str(key);
-        out.push_str(": |-\n");
-        for line in value.split('\n') {
-            out.push_str("  ");
-            out.push_str(line);
-            out.push('\n');
-        }
+        ""
+    };
+    let (chomp, body) = match value.strip_suffix('\n') {
+        None => ("-", value),
+        Some(body) if body.is_empty() || body.ends_with('\n') => ("+", body),
+        Some(body) => ("", body),
+    };
+    out.push_str(key);
+    out.push_str(": |");
+    out.push_str(indent);
+    out.push_str(chomp);
+    out.push('\n');
+    for line in body.split('\n') {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
     }
 }
 
@@ -730,5 +793,90 @@ mod tests {
         let at = |needle: &str| out.find(needle).unwrap_or_else(|| panic!("{needle}"));
         assert!(at("created:") < at("author:"));
         assert!(at("author:") < at("status:"));
+    }
+
+    /// Every value TASK-6a817eb72301 names, through the serializer and back:
+    /// what the file holds is read by serde_yaml as the value given, and the
+    /// file is canonical, so a rewrite changes nothing.
+    #[test]
+    fn an_awkward_value_reads_back_as_itself_and_the_file_stays_canonical() {
+        let base = parse_task(&task_text(SCHEMA_VERSION, Some("human:a"))).unwrap();
+        let singles = [
+            "walk git \rev-list",
+            "a\u{85}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\u{0}b",
+            "a\u{1b}b",
+            "a\u{7f}b",
+            "a\u{feff}b",
+            "src/a\t#b",
+            "a:\tb",
+            "\tleading",
+            "trailing\t",
+            "a\tb",
+            "Null",
+            "NULL",
+            "~",
+            "True",
+            "FALSE",
+        ];
+        for given in singles {
+            let mut t = base.clone();
+            t.title = given.to_string();
+            t.author = Some(given.to_string());
+            t.scope = vec![given.to_string()];
+            let text = serialize_task(&t);
+            let back = parse_task(&text).unwrap_or_else(|e| panic!("{given:?}: {e}\n{text}"));
+            assert_eq!(back.title, given, "{text}");
+            assert_eq!(back.author.as_deref(), Some(given), "{text}");
+            assert_eq!(back.scope, vec![given.to_string()], "{text}");
+            assert_eq!(serialize_task(&back), text);
+        }
+        let blocks = [
+            "  indented\nsecond",
+            "\tindented\nsecond",
+            "  indented\nsecond\n",
+            "\n  after a blank line\nsecond",
+            "   \nx",
+            "a\n\n",
+            "a\n\n\n",
+            "  both\nends\n\n",
+            "\n",
+            "\n\n",
+            "",
+            "plain\n",
+            "plain",
+        ];
+        for given in blocks {
+            let mut t = base.clone();
+            t.done_criteria = Some(given.to_string());
+            let text = serialize_task(&t);
+            let back = parse_task(&text).unwrap_or_else(|e| panic!("{given:?}: {e}\n{text}"));
+            assert_eq!(back.done_criteria.as_deref(), Some(given), "{text}");
+            assert_eq!(serialize_task(&back), text);
+        }
+    }
+
+    /// The forms a value already had are the forms it keeps: canonical files
+    /// written before TASK-6a817eb72301 stay canonical.
+    #[test]
+    fn an_ordinary_value_keeps_the_form_it_had() {
+        assert_eq!(emit_scalar("src/**"), "src/**");
+        assert_eq!(emit_scalar("a\tb"), "a\tb");
+        assert_eq!(emit_scalar("null"), "\"null\"");
+        assert_eq!(emit_scalar("a: b"), "\"a: b\"");
+        assert_eq!(emit_scalar("line\nbreak"), "\"line\\nbreak\"");
+        assert_eq!(emit_scalar("a\rb"), "\"a\\rb\"");
+        assert_eq!(emit_scalar("a\u{2028}b"), "\"a\\u2028b\"");
+        let mut o = String::new();
+        emit_block(&mut o, "k", "one\ntwo\n");
+        assert_eq!(o, "k: |\n  one\n  two\n");
+        let mut o = String::new();
+        emit_block(&mut o, "k", "one");
+        assert_eq!(o, "k: |-\n  one\n");
+        let mut o = String::new();
+        emit_block(&mut o, "k", "  one\ntwo\n\n");
+        assert_eq!(o, "k: |2+\n    one\n  two\n  \n");
     }
 }

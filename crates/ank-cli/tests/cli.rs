@@ -21805,8 +21805,10 @@ fn every_golden_conforms_to_the_shape_its_verb_declares() {
     // thirty-nine since TASK-fa89fb00791f, which gave `config --list` one, and
     // forty since TASK-351d5cf24884, which gave `reject` one, pinned in
     // `tests/reject.rs`, and forty-one since TASK-e74920bd2d0f, which gave
-    // `hooks status` one, pinned in `tests/hooks_status.rs`.
-    assert_eq!(checked, 41, "one fixture per document the surface returns");
+    // `hooks status` one, pinned in `tests/hooks_status.rs`, and forty-two
+    // since TASK-a28199e148a1, which gave `show` over several ids one, mixing
+    // a task and an ADR.
+    assert_eq!(checked, 42, "one fixture per document the surface returns");
     // **A declaration is unexercised when no instance of it anywhere carries a
     // row**, which is the reading this list is about (TASK-fbdf25e30058). It
     // used to be one instance at a time: a path went on the list every time the
@@ -21921,7 +21923,7 @@ fn conforms(
             Type::Str if v.as_str().is_some() => {}
             Type::Num if v.is_number() => {}
             Type::Bool if v.as_bool().is_some() => {}
-            Type::Strings | Type::Array(_) if v.as_sequence().is_some() => {}
+            Type::Strings | Type::Array(_) | Type::OneOf(_) if v.as_sequence().is_some() => {}
             Type::Object(inner) => conforms(v, inner, &here, arrays)?,
             // Any is not unchecked: the document states the type beside the
             // value, and the value has to be of it.
@@ -21968,6 +21970,38 @@ fn conforms(
             }
             for (i, row) in rows.iter().enumerate() {
                 conforms(row, inner, &format!("{here}[{i}]"), arrays)?;
+            }
+        }
+        // Each row is one of the alternatives, whole (TASK-a28199e148a1): it is
+        // tried against each, and the arrays inside it are recorded from the
+        // one it matched, never from an alternative it failed half way through.
+        if let Type::OneOf(shapes) = field.ty {
+            let rows = v.as_sequence().unwrap();
+            match rows.is_empty() {
+                true => arrays.empty.push(here.clone()),
+                false => arrays.filled.push(here.clone()),
+            }
+            for (i, row) in rows.iter().enumerate() {
+                let at = format!("{here}[{i}]");
+                let mut failures = Vec::new();
+                let matched = shapes.iter().find(|shape| {
+                    match conforms(row, shape.fields, &at, &mut Arrays::default()) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            failures.push(format!("{}: {e}", shape.when.unwrap_or("?")));
+                            false
+                        }
+                    }
+                });
+                match matched {
+                    Some(shape) => conforms(row, shape.fields, &at, arrays)?,
+                    None => {
+                        return Err(format!(
+                            "{at}: matches none of its alternatives: {}",
+                            failures.join("; ")
+                        ))
+                    }
+                }
             }
         }
     }
@@ -29851,4 +29885,253 @@ fn a_commit_proof_named_symbolically_is_stored_as_the_object_it_resolved_to() {
             stdout(&out)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// show over several ids, in one process (TASK-a28199e148a1)
+// ---------------------------------------------------------------------------
+
+/// Forty tasks, three of them claimed under three identities, and one ADR,
+/// committed: the corpus every many-id test below reads.
+fn many_id_corpus() -> (Repo, Vec<String>) {
+    let r = Repo::new();
+    let ids: Vec<String> = (1..=40).map(|i| format!("TASK-{i:012x}")).collect();
+    for id in &ids {
+        r.seed_task(id, Some("A verifiable criterion."));
+    }
+    r.seed_adr("ADR-0000000000ad", "A rule.", "src/**");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "forty tasks"]);
+    for (agent, id) in [
+        ("a@one", &ids[0]),
+        ("b@two", &ids[9]),
+        ("c@three", &ids[39]),
+    ] {
+        let out = r.ank(agent, &["claim", id]);
+        assert_eq!(code(&out), 0, "claim {id}: {}", stderr(&out));
+    }
+    (r, ids)
+}
+
+#[test]
+fn show_over_several_ids_prints_each_page_as_show_prints_it_alone_in_the_order_given() {
+    let (r, ids) = many_id_corpus();
+    let order = [ids[4].as_str(), "ADR-0000000000ad", ids[0].as_str()];
+    let alone: String = order
+        .iter()
+        .map(|id| {
+            let out = r.ank(AGENT, &["show", id]);
+            assert_eq!(code(&out), 0, "show {id}: {}", stderr(&out));
+            stdout(&out)
+        })
+        .collect();
+    let out = r.ank(AGENT, &["show", order[0], order[1], order[2]]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        alone,
+        "three pages, each as show alone prints it, in order"
+    );
+
+    // An id given twice is printed once, at its first position.
+    let out = r.ank(
+        AGENT,
+        &["show", order[0], order[1], order[0], order[2], order[1]],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        alone,
+        "a repeated id is printed once, where it first came"
+    );
+}
+
+#[test]
+fn forty_ids_in_one_call_return_the_objects_forty_one_id_calls_return() {
+    let (r, ids) = many_id_corpus();
+    let mut args = vec!["show"];
+    args.extend(ids.iter().map(String::as_str));
+    args.push("--json");
+    let out = r.ank(AGENT, &args);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let doc: serde_yaml::Value = serde_yaml::from_str(&stdout(&out)).expect("one JSON document");
+    let keys: Vec<&str> = doc
+        .as_mapping()
+        .expect("an object")
+        .keys()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["contract", "entities"], "{}", stdout(&out));
+    assert_eq!(stdout(&out).lines().count(), 1, "one document, on one line");
+    let entities = doc["entities"].as_sequence().expect("entities is an array");
+    assert_eq!(entities.len(), 40);
+    for (id, element) in ids.iter().zip(entities) {
+        let alone = r.ank(AGENT, &["show", id, "--json"]);
+        assert_eq!(code(&alone), 0, "show {id}: {}", stderr(&alone));
+        let mut alone: serde_yaml::Value = serde_yaml::from_str(&stdout(&alone)).unwrap();
+        alone
+            .as_mapping_mut()
+            .unwrap()
+            .remove("contract")
+            .expect("the one-id document carries its contract");
+        assert_eq!(
+            element, &alone,
+            "{id}: the element is the one-id document without contract"
+        );
+    }
+    // The three claims are what tells a batched read from a per-id one apart:
+    // a coordination read off the wrong task would put a holder on a free one.
+    let held: Vec<&str> = entities
+        .iter()
+        .filter_map(|e| e["coordination"].as_str())
+        .collect();
+    assert_eq!(
+        held,
+        ["claimed by a@one", "claimed by b@two", "claimed by c@three"],
+        "the claims land on the tasks that carry them"
+    );
+}
+
+#[test]
+fn one_unknown_id_among_three_prints_nothing_and_exits_2_naming_it() {
+    let (r, ids) = many_id_corpus();
+    let out = r.ank(AGENT, &["show", &ids[0], "TASK-ffffffffffff", &ids[1]]);
+    assert_eq!(code(&out), 2, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "", "nothing is printed on stdout");
+    assert!(
+        stderr(&out).contains("TASK-ffffffffffff"),
+        "{}",
+        stderr(&out)
+    );
+    let out = r.ank(
+        AGENT,
+        &["show", &ids[0], "TASK-ffffffffffff", &ids[1], "--json"],
+    );
+    assert_eq!(code(&out), 2, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "",
+        "nothing is printed on stdout under --json either"
+    );
+
+    // Every id that failed is named, an ambiguous prefix as much as an unknown
+    // id: `TASK-0000` matches all forty.
+    let out = r.ank(AGENT, &["show", "TASK-eeeeeeeeeeee", &ids[2], "TASK-0000"]);
+    assert_eq!(code(&out), 2, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+    let err = stderr(&out);
+    assert!(
+        err.contains("TASK-eeeeeeeeeeee") && err.contains("TASK-0000"),
+        "both failures are named: {err}"
+    );
+}
+
+/// The git processes one `show --json` starts, counted with `GIT_TRACE` at an
+/// absolute path (ADR-cc65f1388a71), never timed.
+fn git_processes_of_show(r: &Repo, ids: &[&str]) -> Vec<String> {
+    let trace = r.0.join(format!("trace-{}.txt", ids.len()));
+    let _ = std::fs::remove_file(&trace);
+    let out = ank_command()
+        .arg("show")
+        .args(ids)
+        .args(["--json", "--repo"])
+        .arg(&r.0)
+        .env("ANK_AGENT", AGENT)
+        .env("GIT_TRACE", &trace)
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("the binary must have been built");
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = std::fs::read_to_string(&trace).expect("git must have written the trace");
+    let starts: Vec<String> = text
+        .lines()
+        .filter(|l| l.contains("trace: built-in: git ") || l.contains("trace: exec: "))
+        .map(|l| l.split("trace: ").nth(1).unwrap_or(l).to_string())
+        .collect();
+    assert!(
+        !starts.is_empty(),
+        "the trace records no git process: {text:.400}"
+    );
+    starts
+}
+
+#[test]
+fn show_starts_as_many_git_processes_over_forty_ids_as_over_one() {
+    let (r, ids) = many_id_corpus();
+    let one = git_processes_of_show(&r, &[&ids[0]]);
+    let all: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let forty = git_processes_of_show(&r, &all);
+    assert_eq!(
+        forty.len(),
+        one.len(),
+        "forty ids start as many git processes as one\none: {one:#?}\nforty: {forty:#?}"
+    );
+}
+
+#[test]
+fn help_describes_show_over_one_id_and_over_several() {
+    let r = Repo::new();
+    let out = r.ank(AGENT, &["help", "show", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let doc: serde_yaml::Value = serde_yaml::from_str(&stdout(&out)).unwrap();
+    let verb = &doc["verbs"][0];
+    assert_eq!(verb["usage"].as_str(), Some("ank show <id>..."), "{verb:?}");
+    let returns = verb["returns"].as_sequence().unwrap();
+    let whens: Vec<&str> = returns.iter().filter_map(|r| r["when"].as_str()).collect();
+    assert_eq!(
+        whens,
+        [
+            "over a task",
+            "over an ADR",
+            "over a spec",
+            "over a log entry",
+            "with two or more ids",
+        ]
+    );
+    let many = returns.last().unwrap()["fields"].as_sequence().unwrap();
+    let row = |name: &str, when: Option<&str>| {
+        many.iter()
+            .any(|f| f["name"].as_str() == Some(name) && f["when"].as_str() == when)
+    };
+    assert!(row("entities", None), "{many:?}");
+    assert!(row("entities.blocked_by", Some("over a task")), "{many:?}");
+    assert!(row("entities.amended_by", Some("over an ADR")), "{many:?}");
+    assert!(
+        row("entities.ratification", Some("over a spec")),
+        "{many:?}"
+    );
+    assert!(
+        row("entities.content", Some("over a log entry")),
+        "{many:?}"
+    );
+    assert!(
+        !row("contract", Some("over a task")),
+        "an element carries no contract"
+    );
+}
+
+/// The many-id document, pinned over a task and two ADRs, one amending the
+/// other and ratified, so every array an element may carry has a row
+/// (ADR-6fd69efb629c): `amends` on the second, `amended_by` on the first.
+#[test]
+fn json_golden_show_over_several_ids() {
+    let r = golden_repo();
+    const AMENDING: &str = "ADR-0000000000ac";
+    std::fs::write(
+        r.0.join(".ank/entities").join(format!("{AMENDING}.md")),
+        format!(
+            "---\nid: {AMENDING}\ntype: adr\nslug: amending\ntitle: A narrower decision\n\
+             created: 2026-07-21T00:00:00Z\nauthor: human:marie\nstatus: proposed\n\
+             scope:\n  - src/**\namends: [{GOLDEN_ADR}]\nconstraint: |\n\
+             {GOLDEN_CONSTRAINT}\nschema: 3\nversion: 1\n---\n\nWhy narrower.\n"
+        ),
+    )
+    .unwrap();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "an amending ADR"]);
+    let out = r.ank("human:marie", &["accept", AMENDING]);
+    assert_eq!(code(&out), 0, "accept: {}", stderr(&out));
+    let out = r.ank(AGENT, &["show", ID, GOLDEN_ADR, AMENDING, "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    fixture::pin("show-many", &stdout(&out));
 }

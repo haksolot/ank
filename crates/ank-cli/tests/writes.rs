@@ -582,3 +582,602 @@ fn a_verb_declaring_nothing_outside_leaves_the_home_untouched() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// A field value reads back as itself (TASK-6a817eb72301)
+// ---------------------------------------------------------------------------
+//
+// Issues #864, #865 and #866: the emitter wrote values YAML reads as something
+// else, or cannot read at all, and every verb printed success over the broken
+// file. Each value below is given to a writing verb through the binary, and the
+// outcome is one of two: exit 0 with the field read back byte for byte from
+// `show --json`, by a YAML reader that is not ank's own, or a refusal with an
+// exit code of the table and no file left behind. `check` then reports neither
+// invalid YAML nor a non-canonical form.
+
+/// One-line values the emitter once wrote so that they read back otherwise.
+const SINGLE_LINE: &[&str] = &[
+    "walk git \rev-list",
+    "a\u{85}b",
+    "a\u{2028}b",
+    "a\u{2029}b",
+    "a\u{1}b",
+    "a\u{1b}[0mb",
+    "a\u{7f}b",
+    "src/a\t#b",
+    "a:\tb",
+    "\tleading",
+    "trailing\t",
+    "Null",
+    "NULL",
+    "null",
+    "~",
+    "True",
+    "TRUE",
+    "False",
+    "FALSE",
+];
+
+/// Multi-line values for the literal-block fields.
+const MULTI_LINE: &[&str] = &[
+    "  indented\nsecond",
+    "\tindented\nsecond",
+    "  indented\nsecond\n",
+    "\n  indented after a blank line\nsecond",
+    "a\n\n",
+    "a\n\n\n",
+    "  both\nends\n\n",
+];
+
+fn round_trip_repo(what: &str) -> PathBuf {
+    let base = scratch::dir(what);
+    let repo = base.join("repo");
+    fs::create_dir_all(repo.join(".ank/entities")).unwrap();
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(base.join("home")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(
+        repo.join(".ank/config.yml"),
+        "schema: 1\nclaim_ttl_max: 2h\ndefault_branch: main\n",
+    )
+    .unwrap();
+    fs::write(repo.join(".gitignore"), ".ank/index.db*\n").unwrap();
+    fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "seed"]);
+    repo
+}
+
+/// The binary as [`ank`] runs it, with the guards of the session running this
+/// suite cleared: a replay red only under an agent's guard measures the guard.
+fn ank_unguarded(dir: &Path, agent: &str, args: &[&str]) -> Output {
+    let home = dir.parent().unwrap().join("home");
+    spawn(ANK)
+        .args(args)
+        .current_dir(dir)
+        .env("ANK_AGENT", agent)
+        .env("NO_COLOR", "1")
+        .env_remove("ANK_GUARD_EDIT")
+        .env_remove("ANK_GUARD_CORPUS")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_STATE_HOME", home.join(".local/state"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env(
+            "ANK_UPDATE_REPOSITORY",
+            dir.parent().unwrap().join("no-release.git"),
+        )
+        .output()
+        .expect("the binary must run")
+}
+
+fn entity_files(repo: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(repo.join(".ank/entities"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The first identifier of `prefix` the verb printed on stdout.
+fn printed_id(out: &Output, prefix: &str) -> String {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .split_whitespace()
+        .find(|w| w.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no {prefix} id in {stdout:?}"))
+        .to_string()
+}
+
+/// The frontmatter of the entity as `show --json` serves it, read by
+/// serde_yaml directly rather than by ank's own reader.
+fn served_frontmatter(repo: &Path, id: &str) -> serde_yaml::Mapping {
+    let out = ank_unguarded(repo, AGENT, &["show", id, "--json"]);
+    assert!(
+        out.status.success(),
+        "show {id} --json: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let content = json_string_at(&stdout, "\"content\":").expect("show --json carries content");
+    let rest = content.strip_prefix("---\n").expect("an opening ---");
+    let end = rest.find("\n---\n").expect("a closing ---");
+    serde_yaml::from_str(&rest[..end])
+        .unwrap_or_else(|e| panic!("{id} served invalid YAML ({e}):\n{content}"))
+}
+
+/// The JSON string value following `key`, unescaped. The workspace carries no
+/// JSON reader, and the one string this suite needs is not worth one.
+fn json_string_at(doc: &str, key: &str) -> Option<String> {
+    let start = doc.find(key)? + key.len();
+    let mut chars = doc[start..].trim_start().strip_prefix('"')?.chars();
+    let mut out = String::new();
+    let mut pending_high: Option<u32> = None;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => {
+                let e = chars.next()?;
+                let ch = match e {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'u' => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        let n = u32::from_str_radix(&hex, 16).ok()?;
+                        if (0xD800..0xDC00).contains(&n) {
+                            pending_high = Some(n);
+                            continue;
+                        }
+                        let n = match pending_high.take() {
+                            Some(h) => 0x10000 + ((h - 0xD800) << 10) + (n - 0xDC00),
+                            None => n,
+                        };
+                        char::from_u32(n)?
+                    }
+                    other => other,
+                };
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn field<'a>(fm: &'a serde_yaml::Mapping, name: &str) -> &'a serde_yaml::Value {
+    fm.get(name).unwrap_or(&serde_yaml::Value::Null)
+}
+
+/// What a verb stores of a value, before any writer sees it: the deliberate
+/// normalisation each one already applied, measured through the binary on
+/// TASK-6a817eb72301 and stated here as the reading of "as it was given".
+#[derive(Clone, Copy)]
+enum Stored {
+    /// `new --title`, `new --scope`, `amend --scope`, `log`: surrounding
+    /// whitespace trimmed.
+    Trimmed,
+    /// `new --criteria`: trailing whitespace trimmed, one newline appended.
+    EndTrimmedLine,
+    /// `new adr --constraint`, `amend --criteria`: trimmed, one newline
+    /// appended.
+    TrimmedLine,
+    /// `claim --criteria`: one newline appended when there is none.
+    Line,
+}
+
+impl Stored {
+    fn of(self, given: &str) -> String {
+        match self {
+            Stored::Trimmed => given.trim().to_string(),
+            Stored::EndTrimmedLine => format!("{}\n", given.trim_end()),
+            Stored::TrimmedLine => format!("{}\n", given.trim()),
+            Stored::Line if given.ends_with('\n') => given.to_string(),
+            Stored::Line => format!("{given}\n"),
+        }
+    }
+}
+
+/// The two outcomes the criterion allows. `read` names the entity the verb
+/// wrote and the value it holds, once the verb has exited 0, and that value is
+/// what the verb stores of `given`.
+fn settled(
+    repo: &Path,
+    what: &str,
+    given: &str,
+    stored: Stored,
+    out: &Output,
+    before: &[String],
+    read: impl FnOnce(&Output) -> Option<String>,
+) {
+    let code = out.status.code().unwrap_or(-1);
+    if code == 0 {
+        let back = read(out);
+        assert_eq!(
+            back,
+            Some(stored.of(given)),
+            "{what} {given:?} exited 0 and read back otherwise"
+        );
+    } else {
+        assert!(
+            (1..=9).contains(&code),
+            "{what} {given:?} refused with an undocumented code {code}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            entity_files(repo),
+            before,
+            "{what} {given:?} refused ({code}) and left a file behind"
+        );
+    }
+}
+
+fn check_reads_everything(repo: &Path) {
+    let out = ank_unguarded(repo, AGENT, &["check"]);
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !all.contains("invalid YAML") && !all.contains("non-canonical"),
+        "check found a file it cannot read back:\n{all}"
+    );
+}
+
+fn scalar(v: &serde_yaml::Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+#[test]
+fn new_writes_a_one_line_title_or_scope_so_that_it_reads_back_as_itself() {
+    let repo = round_trip_repo("roundtrip-new-single");
+    for given in SINGLE_LINE {
+        let before = entity_files(&repo);
+        let out = ank_unguarded(
+            &repo,
+            AGENT,
+            &[
+                "new",
+                "task",
+                "--title",
+                given,
+                "--scope",
+                "src/**",
+                "--no-verify",
+            ],
+        );
+        settled(
+            &repo,
+            "new --title",
+            given,
+            Stored::Trimmed,
+            &out,
+            &before,
+            |out| {
+                let id = printed_id(out, "TASK-");
+                scalar(field(&served_frontmatter(&repo, &id), "title"))
+            },
+        );
+
+        let before = entity_files(&repo);
+        let out = ank_unguarded(
+            &repo,
+            AGENT,
+            &[
+                "new",
+                "task",
+                "--title",
+                "scoped",
+                "--scope",
+                given,
+                "--no-verify",
+            ],
+        );
+        settled(
+            &repo,
+            "new --scope",
+            given,
+            Stored::Trimmed,
+            &out,
+            &before,
+            |out| {
+                let id = printed_id(out, "TASK-");
+                let fm = served_frontmatter(&repo, &id);
+                field(&fm, "scope")
+                    .as_sequence()
+                    .and_then(|s| s.first())
+                    .and_then(scalar)
+            },
+        );
+    }
+    check_reads_everything(&repo);
+}
+
+#[test]
+fn an_author_spelled_like_null_or_a_boolean_reads_back_as_itself() {
+    let repo = round_trip_repo("roundtrip-author");
+    for given in ["Null", "NULL", "null", "~", "True", "FALSE"] {
+        let before = entity_files(&repo);
+        let out = ank_unguarded(
+            &repo,
+            given,
+            &[
+                "new",
+                "task",
+                "--title",
+                "authored",
+                "--scope",
+                "src/**",
+                "--no-verify",
+            ],
+        );
+        settled(
+            &repo,
+            "ANK_AGENT",
+            given,
+            Stored::Trimmed,
+            &out,
+            &before,
+            |out| {
+                let id = printed_id(out, "TASK-");
+                scalar(field(&served_frontmatter(&repo, &id), "author"))
+            },
+        );
+    }
+    check_reads_everything(&repo);
+}
+
+#[test]
+fn new_writes_a_multi_line_criterion_or_constraint_so_that_it_reads_back_as_itself() {
+    let repo = round_trip_repo("roundtrip-new-block");
+    for given in MULTI_LINE {
+        let before = entity_files(&repo);
+        let out = ank_unguarded(
+            &repo,
+            AGENT,
+            &[
+                "new",
+                "task",
+                "--title",
+                "criterion",
+                "--scope",
+                "src/**",
+                "--criteria",
+                given,
+                "--no-verify",
+            ],
+        );
+        settled(
+            &repo,
+            "new --criteria",
+            given,
+            Stored::EndTrimmedLine,
+            &out,
+            &before,
+            |out| {
+                let id = printed_id(out, "TASK-");
+                scalar(field(&served_frontmatter(&repo, &id), "done_criteria"))
+            },
+        );
+
+        let before = entity_files(&repo);
+        let out = ank_unguarded(
+            &repo,
+            AGENT,
+            &[
+                "new",
+                "adr",
+                "--title",
+                "rule",
+                "--scope",
+                "src/**",
+                "--constraint",
+                given,
+            ],
+        );
+        settled(
+            &repo,
+            "new adr --constraint",
+            given,
+            Stored::TrimmedLine,
+            &out,
+            &before,
+            |out| {
+                let id = printed_id(out, "ADR-");
+                scalar(field(&served_frontmatter(&repo, &id), "constraint"))
+            },
+        );
+    }
+    check_reads_everything(&repo);
+}
+
+#[test]
+fn amend_and_claim_write_a_criterion_or_scope_so_that_it_reads_back_as_itself() {
+    let repo = round_trip_repo("roundtrip-amend-claim");
+    for given in MULTI_LINE {
+        let made = ank_unguarded(
+            &repo,
+            AGENT,
+            &[
+                "new",
+                "task",
+                "--title",
+                "amended",
+                "--scope",
+                "src/**",
+                "--no-verify",
+            ],
+        );
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let id = printed_id(&made, "TASK-");
+        let before = entity_files(&repo);
+        let out = ank_unguarded(&repo, AGENT, &["amend", &id, "--criteria", given]);
+        settled(
+            &repo,
+            "amend --criteria",
+            given,
+            Stored::TrimmedLine,
+            &out,
+            &before,
+            |_| scalar(field(&served_frontmatter(&repo, &id), "done_criteria")),
+        );
+
+        let made = ank_unguarded(
+            &repo,
+            OTHER,
+            &[
+                "new",
+                "task",
+                "--title",
+                "claimed",
+                "--scope",
+                "src/**",
+                "--no-verify",
+            ],
+        );
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let id = printed_id(&made, "TASK-");
+        let before = entity_files(&repo);
+        let out = ank_unguarded(&repo, OTHER, &["claim", &id, "--criteria", given]);
+        settled(
+            &repo,
+            "claim --criteria",
+            given,
+            Stored::Line,
+            &out,
+            &before,
+            |_| scalar(field(&served_frontmatter(&repo, &id), "done_criteria")),
+        );
+        let released = ank_unguarded(&repo, OTHER, &["release", &id, "--reason", "next value"]);
+        assert!(
+            released.status.success(),
+            "{}",
+            String::from_utf8_lossy(&released.stderr)
+        );
+    }
+    let made = ank_unguarded(
+        &repo,
+        AGENT,
+        &[
+            "new",
+            "task",
+            "--title",
+            "rescoped",
+            "--scope",
+            "src/**",
+            "--no-verify",
+        ],
+    );
+    let id = printed_id(&made, "TASK-");
+    for given in SINGLE_LINE {
+        let before = entity_files(&repo);
+        let out = ank_unguarded(&repo, AGENT, &["amend", &id, "--scope", given]);
+        settled(
+            &repo,
+            "amend --scope",
+            given,
+            Stored::Trimmed,
+            &out,
+            &before,
+            |_| {
+                let fm = served_frontmatter(&repo, &id);
+                field(&fm, "scope")
+                    .as_sequence()
+                    .and_then(|s| s.iter().find(|v| v.as_str() == Some(given.trim())))
+                    .and_then(scalar)
+            },
+        );
+    }
+    check_reads_everything(&repo);
+}
+
+#[test]
+fn log_writes_a_one_line_message_so_that_it_reads_back_as_itself_or_refuses() {
+    let repo = round_trip_repo("roundtrip-log");
+    let made = ank_unguarded(
+        &repo,
+        AGENT,
+        &[
+            "new",
+            "task",
+            "--title",
+            "logged",
+            "--scope",
+            "src/**",
+            "--criteria",
+            "ok",
+            "--no-verify",
+        ],
+    );
+    let id = printed_id(&made, "TASK-");
+    let claimed = ank_unguarded(&repo, AGENT, &["claim", &id]);
+    assert!(
+        claimed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claimed.stderr)
+    );
+    for given in SINGLE_LINE {
+        let before = entity_files(&repo);
+        let out = ank_unguarded(&repo, AGENT, &["log", &id, given]);
+        settled(&repo, "log", given, Stored::Trimmed, &out, &before, |out| {
+            let entry = printed_id(out, "LOG-");
+            scalar(field(&served_frontmatter(&repo, &entry), "title"))
+        });
+    }
+    check_reads_everything(&repo);
+}
+
+#[test]
+fn an_entity_file_opening_on_a_byte_order_mark_is_read_or_refused_by_name() {
+    let repo = round_trip_repo("roundtrip-bom");
+    let made = ank_unguarded(
+        &repo,
+        AGENT,
+        &[
+            "new",
+            "task",
+            "--title",
+            "marked",
+            "--scope",
+            "src/**",
+            "--no-verify",
+        ],
+    );
+    let id = printed_id(&made, "TASK-");
+    let path = repo.join(".ank/entities").join(format!("{id}.md"));
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("\u{feff}{text}")).unwrap();
+    let out = ank_unguarded(&repo, AGENT, &["show", &id]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        assert!(
+            stderr.contains("byte order mark") && !stderr.contains("missing frontmatter"),
+            "a file opening on a BOM is refused without naming it: {stderr}"
+        );
+    }
+    let out = ank_unguarded(&repo, AGENT, &["check"]);
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !all.contains("missing frontmatter"),
+        "check names a missing frontmatter where a BOM stands: {all}"
+    );
+}
