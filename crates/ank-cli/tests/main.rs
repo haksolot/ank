@@ -73,6 +73,7 @@ mod proof_superseded;
 mod prose;
 mod push_refused_before_update;
 mod ratify_ref;
+mod recall;
 mod ref_record_compat;
 mod refusal_json;
 mod reject;

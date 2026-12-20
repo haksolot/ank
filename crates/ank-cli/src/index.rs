@@ -632,6 +632,19 @@ impl Row {
     }
 }
 
+/// A row `recall` found, and the searchable text it was found in: the
+/// identifier, title, slug and criterion columns of the FTS table, in
+/// [`RECALL_COLUMNS`] order.
+#[derive(Debug, Clone)]
+pub struct Recalled {
+    pub row: Row,
+    pub columns: [String; 4],
+}
+
+/// The names of the searchable columns, in the order the table declares them
+/// and [`Recalled::columns`] holds them.
+pub const RECALL_COLUMNS: [&str; 4] = ["id", "title", "slug", "criteria"];
+
 /// What a refresh actually did. Returned rather than logged: the numbers are
 /// how the tests establish that the second read reindexes nothing, which is
 /// the whole claim of the incremental design.
@@ -1809,6 +1822,62 @@ impl Index {
                        WHERE entities_fts MATCH ?1 AND entities_fts.rowid = entities.rid), id"
         );
         self.query(&sql, params![expr, w_id, w_title, w_slug, w_criteria])
+    }
+
+    /// `recall`'s search: an OR of quoted terms over the same FTS5 table and
+    /// with the same weights as [`Index::search`], best match first and the
+    /// identifier breaking ties (ADR-62243a3a8ab5). Each row comes back with the
+    /// four searchable columns as the table holds them, which is what lets the
+    /// caller say which term matched in which column and quote the text, with
+    /// no entity file opened.
+    ///
+    /// The terms arrive already prepared, and exactly: no `*` is appended, so a
+    /// term matches a token and not a prefix. An empty list finds nothing.
+    pub fn recall(&self, terms: &[String]) -> Result<Vec<Recalled>> {
+        let expr = terms
+            .iter()
+            .filter(|t| t.chars().any(char::is_alphanumeric))
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if expr.is_empty() {
+            return Ok(Vec::new());
+        }
+        let [w_id, w_title, w_slug, w_criteria] = FTS_WEIGHTS;
+        let visible = self.visible();
+        let sql = format!(
+            "{SELECT_ROW} WHERE {visible} AND \
+             rid IN (SELECT rowid FROM entities_fts WHERE entities_fts MATCH ?1) \
+             ORDER BY (SELECT bm25(entities_fts, ?2, ?3, ?4, ?5) FROM entities_fts \
+                       WHERE entities_fts MATCH ?1 AND entities_fts.rowid = entities.rid), id"
+        );
+        let rows = self.query(&sql, params![expr, w_id, w_title, w_slug, w_criteria])?;
+        // The text of every matching row, in one statement rather than one per
+        // row: the columns are the table's, keyed by the entity's identifier.
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT e.id, f.id, f.title, f.slug, f.criteria FROM entities_fts f \
+                 JOIN entities e ON e.rid = f.rowid WHERE entities_fts MATCH ?1",
+            )
+            .map_err(|e| self.err(e))?;
+        let texts = stmt
+            .query_map(params![expr], |r| {
+                let text = |i: usize| -> rusqlite::Result<String> {
+                    Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default())
+                };
+                Ok((text(0)?, [text(1)?, text(2)?, text(3)?, text(4)?]))
+            })
+            .map_err(|e| self.err(e))?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
+            .map_err(|e| self.err(e))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let columns = texts.get(&row.id.to_string()).cloned().unwrap_or_default();
+                Recalled { row, columns }
+            })
+            .collect())
     }
 
     /// The filter every row query carries: archived rows are answered only by

@@ -55,6 +55,8 @@ const READERS: &[(&str, &[&str])] = &[
     ("show", &["show", OPEN, "--json"]),
     ("find", &["find", "task"]),
     ("find", &["find", "--status", "open", "--json"]),
+    ("recall", &["recall", "task", "--json"]),
+    ("recall", &["recall", "--task", HELD]),
     ("status", &["status"]),
     ("status", &["status", "--json"]),
     ("review", &["review"]),
@@ -370,6 +372,7 @@ const OUTSIDE_VALUES: &[&str] = &["nothing", "files"];
 const QUIET_OUTSIDE: &[(&str, &[&str])] = &[
     ("context", &["context", "--json"]),
     ("find", &["find", "task"]),
+    ("recall", &["recall", "task"]),
     ("status", &["status", "--json"]),
     ("review", &["review"]),
     ("graph", &["graph"]),

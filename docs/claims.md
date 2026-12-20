@@ -102,7 +102,7 @@ out of `ank status --json` before and after each call:
 - `ank log "<message>"`, the appending form. `ank log <id>`, which reads, does
   not.
 
-`find`, `status`, `scope`, `graph`, `check`, `review` and `help` leave the expiry
+`find`, `recall`, `status`, `scope`, `graph`, `check`, `review` and `help` leave the expiry
 untouched. So there is no heartbeat command to remember: writing down what you
 learned is what keeps the lock. A tool that shows a corpus to somebody must not
 put `context` or `show` on a timer, and [the machine surface](integrating.md)

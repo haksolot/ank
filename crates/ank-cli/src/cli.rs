@@ -1752,6 +1752,7 @@ fn dispatch(
         "claim" => crate::claim::run(&inv, &s.repo, &s.config, &s.identity, out),
         "new" => crate::commands::new(&inv, &s.repo, &s.config, &s.identity, out),
         "find" => crate::commands::find(&inv, &s.repo, &s.config, &s.identity, out),
+        "recall" => crate::commands::recall(&inv, &s.repo, &s.config, &s.identity, out),
         "status" => crate::status::run(
             &inv,
             &s.repo,
@@ -1977,8 +1978,8 @@ mod tests {
         // counting.
         assert_eq!(
             COMMANDS.len(),
-            33,
-            "every verb of §4, plus init and help from §9, and reject \
+            34,
+            "every verb of §4, plus init and help from §9, reject and recall \
              (ADR-67f7abf3657e). The surface is complete, so this number moves \
              only when the decision bounding it does"
         );

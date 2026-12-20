@@ -1212,6 +1212,7 @@ const LEGAL_CALLS: &[(&str, &str)] = &[
         r#"{"arguments":["task"],"title":"A task","scope":["src/**"],"criteria":"It holds."}"#,
     ),
     ("find", r#"{"arguments":["query"]}"#),
+    ("recall", r#"{"arguments":["why is the index rebuilt"]}"#),
     ("status", r#"{}"#),
     ("review", r#"{}"#),
     (

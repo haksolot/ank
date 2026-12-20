@@ -14926,8 +14926,9 @@ const PATH_POSITIONALS: [&str; 5] = ["context", "review", "graph", "scope", "che
 const MACHINE_POSITIONALS: [&str; 1] = ["init"];
 
 /// Flag values matched against scopes, or stored as one.
-const PATH_FLAGS: [(&str, &str); 4] = [
+const PATH_FLAGS: [(&str, &str); 5] = [
     ("find", "--scope"),
+    ("recall", "--scope"),
     // The path half of `<path>#<symbol>`, normalised before it is stored or
     // matched against what is stored (ADR-25584c56c1a7).
     ("new", "--enforced-by"),
@@ -14958,7 +14959,10 @@ const GLOB_FLAGS: [(&str, &str); 3] = [
 /// path if it is called `--scope`" — is exactly what would let the next
 /// `--under <glob>` through in silence, which is the failure this whole task is
 /// a correction of.
-const NOT_A_PATH: [&str; 49] = [
+const NOT_A_PATH: [&str; 50] = [
+    // An entity identifier whose title and criterion `recall` searches with
+    // (TASK-a510c7672b73).
+    "--task",
     // Names of fields a row of `find --json` gains, drawn from a vocabulary
     // the registry declares, and never a file (TASK-bc7772260435).
     "--fields",
@@ -21820,8 +21824,9 @@ fn every_golden_conforms_to_the_shape_its_verb_declares() {
     // `hooks status` one, pinned in `tests/hooks_status.rs`, and forty-two
     // since TASK-a28199e148a1, which gave `show` over several ids one, mixing
     // a task and an ADR, and forty-three since TASK-bc7772260435, which gave
-    // `find --fields` one.
-    assert_eq!(checked, 43, "one fixture per document the surface returns");
+    // `find --fields` one, and forty-four since TASK-a510c7672b73, which gave
+    // `recall` one.
+    assert_eq!(checked, 44, "one fixture per document the surface returns");
     // **A declaration is unexercised when no instance of it anywhere carries a
     // row**, which is the reading this list is about (TASK-fbdf25e30058). It
     // used to be one instance at a time: a path went on the list every time the
@@ -28832,7 +28837,7 @@ fn help_adds_no_verb_and_no_flag() {
     assert_eq!(
         listed_verbs(&listing).join(" "),
         "context claim show log verify done release new review accept read reject close amend \
-         attest find status graph scope tui mcp watch edit check migrate archive config \
+         attest find recall status graph scope tui mcp watch edit check migrate archive config \
          signers init skills hooks update help",
     );
     for verb in listed_verbs(&listing) {
@@ -30740,4 +30745,26 @@ fn json_golden_find_with_fields() {
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     fixture::pin("find-fields", &stdout(&out));
+}
+
+/// `recall --json`, pinned over the golden corpus with two formulations, so a
+/// row found by both and a row found by one are in the fixture, and under a
+/// claim whose context serves the golden ADR, so `served` carries a row
+/// (TASK-a510c7672b73, ADR-6fd69efb629c).
+#[test]
+fn json_golden_recall() {
+    let r = golden_repo();
+    let claimed = r.ank(AGENT, &["claim", GOLDEN_READY]);
+    assert_eq!(code(&claimed), 0, "{}", stderr(&claimed));
+    let out = r.ank(
+        AGENT,
+        &[
+            "recall",
+            "which task blocks the example",
+            "network at import time",
+            "--json",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    fixture::pin("recall", &stdout(&out));
 }
