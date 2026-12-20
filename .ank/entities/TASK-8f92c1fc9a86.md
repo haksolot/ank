@@ -5,7 +5,7 @@ slug: the-index-holds-the-links-somebody-wrote-recall
 title: The index holds the links somebody wrote, recall never serves a superseded document alone, and neighbours are listed apart
 created: 2026-12-06T11:51:48Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/index.rs
   - crates/ank-cli/src/commands.rs
@@ -19,7 +19,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
 method: tdd
 schema: 4
-version: 1
+version: 2
 ---
 
 Step 3 of the plan. No inferred relation: an edge is a field or an identifier an author wrote. Measured: with the archive read, a retired predecessor was in the top ten for 19 of 45 queries aimed at its successor and above it for 12; neighbours mixed into the ranking cost MRR 0.53 to 0.47 and, listed apart, took recall@20 from 0.63 to 0.71 on what 533 tasks cite. Tasks carry no references field, so 4803 prose citations are the only link from a task to what explains it.
