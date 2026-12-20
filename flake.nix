@@ -76,8 +76,10 @@
             cargoBuildFlags = [
               "--package"
               "ank-cli"
+              "-vv"
             ];
             doCheck = false;
+            preBuild = "env | sort | grep -iE 'sqlite|rustflags|cargo_' || true";
             meta = {
               description = "Tasks and architecture decisions an agent can read, in the repository";
               homepage = "https://github.com/haksolot/ank";
