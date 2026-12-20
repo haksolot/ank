@@ -290,6 +290,17 @@ the block's indent from that line and end the block on the next one.
       - src/auth/**
       - src/middleware/session.ts
 
+**A `scope` entry is a glob**, relative to the repository root and written with
+`/`, and a verifier's `inputs` are read the same way. `*` and `?` match within
+one name, `**` across directories, `{a,b}` either alternative, and `[ab]` one
+character of a class. An empty alternative is the bare name, so
+`go.mod{,.jinja}` covers `go.mod` and `go.mod.jinja`. An entry also covers the
+path it spells with each bracket group read as the characters written, so
+`app/[id]/**` covers the directory named `[id]`, and `src/[ab].rs` covers
+`src/a.rs`, `src/b.rs` and a file named `[ab].rs`. A backslash is a separator,
+stored as `/`, and escapes nothing. Matching reads the entry alone, with no
+listing of the tree.
+
     verified:
       - by: human:marie
         at: 2026-07-27T09:40:00Z

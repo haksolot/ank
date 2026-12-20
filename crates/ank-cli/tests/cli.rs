@@ -28693,6 +28693,33 @@ fn a_failing_verifier_answers_as_it_would_sequentially_and_leaves_nothing_runnin
     }
 }
 
+/// A verifier whose shell starts a shell that puts the heartbeat in the
+/// background and exits at once: the heartbeat outlives its own parent, so no
+/// walk by parent links from the verifier reaches it, which is how Windows
+/// `taskkill /T` saw the tree (TASK-35b2c8095410). The verifier itself keeps
+/// running, so `done` has to stop it when `first` fails.
+const ORPHANED_HEARTBEAT: &str = "\"sh -c '(i=0; while [ $i -lt 300 ]; do echo x >> beat; sleep 0.1; i=$((i+1)); done) &'; sleep 60\"";
+
+#[test]
+fn a_stopped_verifier_takes_the_child_that_outlived_its_shell_with_it() {
+    // `first` waits until the orphan beats before it fails, so the orphan is
+    // alive and parentless at the moment `done` stops `second`.
+    let first = "\"while [ ! -s beat ]; do sleep 0.1; done; exit 3\"";
+    let verifiers = format!(
+        "verifiers:\n  first:\n    run: {first}\n  second:\n    run: {ORPHANED_HEARTBEAT}\n"
+    );
+    let r = jobs_fixture(Some(2), &verifiers, &["first", "second"]);
+    // The bound fails the test when anything still holds ank's pipes.
+    let out = bounded_done(&r, "an orphaned heartbeat (verifier_jobs 2)");
+    assert_eq!(code(&out), 5, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("verifier 'first' failed (exit 3)"),
+        "{}",
+        stderr(&out)
+    );
+    assert_nothing_beats(&r);
+}
+
 #[test]
 fn a_refusal_differing_only_by_the_elapsed_time_compares_equal() {
     let at = |t: &str| format!("error[5]: verifier 'first' timed out after {t}s\n");
