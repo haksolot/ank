@@ -3142,7 +3142,15 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             refuses(
                 ExitCode::Environment,
-                "git is not on PATH, which is how the latest release is read; or the route's npm, curl, sh or powershell is not",
+                "git is not on PATH, which is how the latest release is read; or the route's brew, scoop, curl, sh or powershell is not",
+            ),
+            refuses(
+                ExitCode::Prerequisite,
+                "the running binary is in the Nix store, which is immutable: it installs nothing and names nix profile upgrade ank",
+            ),
+            refuses(
+                ExitCode::Prerequisite,
+                "the running binary is inside the npm package, which no longer carries ank: it installs nothing, names the routes that do and npm uninstall -g @haksolot/ank",
             ),
             refuses(
                 ExitCode::Prerequisite,
@@ -3162,6 +3170,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             refuses(
                 ExitCode::Generic,
+                "--version on a binary brew or scoop placed, which installs the release its formula or manifest carries: it names brew upgrade or scoop update",
+            ),
+            refuses(
+                ExitCode::Generic,
                 "--json without --check, which returns no document: the route writes to the same stdout",
             ),
         ],
@@ -3172,9 +3184,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--check exits 0 whether or not a newer release exists, since 8 is check's: the answer is what it prints, and newer under --json",
             "it is the only verb that reaches the network for this question: no other verb checks for a newer release or announces one",
             "the running version is the one ank --version prints first; at or above the latest release nothing is installed, and --version installs the release it names, older included",
-            "a binary inside a node_modules/@haksolot/ank tree runs npm install -g @haksolot/ank@<version>; any other runs install.sh piped from its raw URL, or install.ps1 on Windows, with --version, the directory of the running executable and --no-welcome",
+            "the route is read from where the running binary is, and no process is started to decide it",
+            "a binary under a Homebrew prefix (Cellar/ank/<version>) runs brew upgrade haksolot/ank/ank; one under a Scoop apps directory (apps/ank/<version>) runs scoop update ank; each installs the release its formula or manifest carries",
+            "a binary in the Nix store installs nothing, the store being immutable, and names nix profile upgrade ank; one inside a node_modules/@haksolot/ank tree installs nothing, since npm no longer carries ank, and names the install.sh, install.ps1, Homebrew, Scoop and Nix routes and npm uninstall -g @haksolot/ank",
+            "any other released binary runs install.sh piped from its raw URL, or install.ps1 on Windows, with --version, the directory of the running executable and --no-welcome",
             "it never downloads or unpacks an archive itself, and exits with the route's own code when the route fails",
-            "on Windows the running executable is renamed aside before the route writes, and put back if the route fails having written none",
+            "on Windows, on the installer route, the running executable is renamed aside before the route writes, and put back if the route fails having written none",
             "after the route exits 0 it runs the installed binary with --version, exits 9 when it is missing or does not answer, and names ank skills --install in one line when the skill revision changed; it never runs it",
         ],
         refuses_globals: &[],

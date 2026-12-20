@@ -30795,3 +30795,79 @@ fn json_golden_recall() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     fixture::pin("recall", &stdout(&out));
 }
+
+// ---------------------------------------------------------------------------
+// The contract's update entry, as TASK-c42e2480ebb7 left update.rs
+// (TASK-e364e28087d1)
+// ---------------------------------------------------------------------------
+
+/// **`ank help update` names every route update takes, and the codes it
+/// refuses with**, read through the binary: Homebrew, Scoop, Nix, npm and the
+/// installer each named, exit 7 for a binary in the Nix store or inside the npm
+/// package, exit 1 for `--version` under brew or scoop, and no note left saying
+/// that update runs `npm install`. The codes themselves are measured through a
+/// placed binary in tests/update.rs; this holds the description to them.
+#[test]
+fn help_update_names_every_route_and_the_codes_each_refuses_with() {
+    let out = help_from_nowhere(&["help", "update"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = stdout(&out);
+    for route in [
+        "brew upgrade haksolot/ank/ank",
+        "scoop update ank",
+        "Nix store",
+        "nix profile upgrade ank",
+        "node_modules/@haksolot/ank",
+        "install.sh",
+        "install.ps1",
+    ] {
+        assert!(
+            text.contains(route),
+            "help update does not name {route}:\n{text}"
+        );
+    }
+    assert!(
+        !text.contains("npm install"),
+        "help update still says update runs npm install:\n{text}"
+    );
+
+    let doc: serde_yaml::Value = serde_yaml::from_str(&help_document()).unwrap();
+    let update = doc["verbs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"].as_str() == Some("update"))
+        .expect("help --json describes update");
+    let refuses: Vec<(u64, String)> = update["refuses"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["code"].as_u64().unwrap(),
+                r["when"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let refused = |code: u64, needles: &[&str]| {
+        assert!(
+            refuses
+                .iter()
+                .any(|(c, w)| *c == code && needles.iter().all(|n| w.contains(n))),
+            "no refusal at {code} naming {needles:?}: {refuses:?}"
+        );
+    };
+    refused(7, &["Nix store"]);
+    refused(7, &["npm package"]);
+    refused(1, &["--version", "brew", "scoop"]);
+    let notes: Vec<&str> = update["notes"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    assert!(
+        notes.iter().all(|n| !n.contains("npm install")),
+        "a note still says update runs npm install: {notes:?}"
+    );
+}

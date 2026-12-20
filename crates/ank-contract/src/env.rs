@@ -280,9 +280,9 @@ pub const VARIABLES: &[Variable] = &[
     Variable {
         name: PATH,
         read_by: "`ank done`, `ank skills --install`, `ank update`",
-        changes: "where `sh` and `git`, `npx`, and `npm`, `powershell`, `pwsh` and `curl` \
-                  are looked for; a program found on none of its directories is refused by \
-                  name",
+        changes: "where `sh` and `git`, `npx`, and `brew`, `scoop`, `powershell`, `pwsh` and \
+                  `curl` are looked for; a program found on none of its directories is refused \
+                  by name",
         interface: true,
     },
     Variable {
