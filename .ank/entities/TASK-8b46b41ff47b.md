@@ -1,0 +1,24 @@
+---
+id: TASK-8b46b41ff47b
+type: task
+slug: every-row-of-find-json-carries-a-revision-that-c
+title: Every row of find --json carries a revision that changes when the entity or one of its log entries changes, and only then
+created: 2026-12-20T00:58:46Z
+author: haksolot@vmi3223161
+status: open
+scope:
+  - crates/ank-contract/src/verbs.rs
+  - crates/ank-cli/src/commands.rs
+  - crates/ank-cli/tests/cli.rs
+  - crates/ank-cli/tests/golden-json/find*.json
+blocked_by: []
+done_criteria: |
+  Every row of find --json, with or without --all and --peers, carries revision: a hex digest of the bytes of the entity's file and of the files of the log entries about it, taken in identifier order. It changes when that file or one of those log entries changes, and only then. The coordination state, already in state, and the fields derived from other entities, such as unblocks, are outside it, and help --json says so. The number of git processes find --json starts on the same fixture is the same before and after the change, with and without --peers, counted with GIT_TRACE at an absolute path (ADR-cc65f1388a71). The golden of find moves with the field and help --json describes it. Tests through the binary: an edit of one entity changes its revision and no other row's; an ank log about a task changes that task's revision; a claim changes the row's state and not its revision; two runs over one tree print the same revisions.
+criteria_by: creator
+verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-tui, test-ank-cli]
+method: tdd
+schema: 4
+version: 1
+---
+
+Issue #893, point 3. With a revision per row, a client refreshes with one find and one show of the ids whose revision moved, instead of one show per entity. The corpus-wide hash find already prints says that something changed, not what. ADR-6fd69efb629c: a row gains a field, the version does not move.
