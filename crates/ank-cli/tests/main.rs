@@ -98,3 +98,78 @@ mod watch;
 mod watch_declare;
 mod watch_remote;
 mod writes;
+
+/// GitHub #873: an argument that is not valid Unicode is refused with a
+/// documented exit code and one line on stderr, never a panic and exit 101.
+/// Unix builds the argument from the byte 0xff; Windows, whose arguments are
+/// UTF-16, from the unpaired surrogate 0xD800, the one value there that is no
+/// Unicode either. Both reach the same refusal, and each platform runs its own.
+mod non_unicode_argument {
+    use std::ffi::OsString;
+    use std::process::{Command, Output};
+
+    const ANK: &str = env!("CARGO_BIN_EXE_ank");
+
+    #[cfg(unix)]
+    fn not_unicode() -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![b'a', 0xff, b'b'])
+    }
+
+    #[cfg(windows)]
+    fn not_unicode() -> OsString {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[u16::from(b'a'), 0xD800, u16::from(b'b')])
+    }
+
+    fn run(args: &[OsString]) -> Output {
+        let mut cmd = Command::new(ANK);
+        cmd.args(args).current_dir(std::env::temp_dir());
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("ANK_GUARD") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.output().expect("the binary runs")
+    }
+
+    fn assert_refused(out: &Output) -> String {
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+        assert!(!stderr.contains("panicked"), "a panic: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "one line: {stderr:?}");
+        assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
+        stderr
+    }
+
+    #[test]
+    fn a_verb_given_an_argument_that_is_not_unicode_refuses_it_in_one_line() {
+        for args in [
+            vec![OsString::from("context"), not_unicode()],
+            vec![OsString::from("find"), not_unicode()],
+            vec![not_unicode()],
+        ] {
+            let stderr = assert_refused(&run(&args));
+            assert!(
+                stderr.starts_with("error[1]: ") && stderr.contains("not valid Unicode"),
+                "the refusal names the defect: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn under_json_the_refusal_is_the_one_document_on_stderr() {
+        let out = run(&[
+            OsString::from("find"),
+            OsString::from("--json"),
+            not_unicode(),
+        ]);
+        let stderr = assert_refused(&out);
+        assert!(
+            stderr.starts_with("{\"contract\":")
+                && stderr.contains("\"error\":{\"code\":1,\"name\":\"Generic\",")
+                && stderr.contains("not valid Unicode"),
+            "one refusal document: {stderr}"
+        );
+    }
+}

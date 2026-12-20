@@ -117,6 +117,11 @@ fn redact(s: &str) -> String {
                 (i == 0 || !is_word_char(b[i - 1])) && (j == b.len() || !is_word_char(b[j]));
             if whole && word.len() == 40 {
                 out.push_str("<SHA>");
+            } else if whole && word.len() == 64 {
+                // A sha256 over files the run wrote, the revision of a `find`
+                // row among them (TASK-8b46b41ff47b): an accepted ADR's bytes
+                // differ from one run to the next, so its digest does too.
+                out.push_str("<SHA256>");
             } else if whole && word.len() == 12 && !is_seeded(&word) {
                 out.push_str("<HEX>");
             } else {
@@ -167,6 +172,13 @@ pub fn pin(name: &str, actual: &str) {
          If the contract really changed, bless it and read the diff:\n  \
          ANK_BLESS_GOLDEN=1 cargo test --workspace"
     );
+}
+
+#[test]
+fn a_sha256_is_masked_and_a_longer_or_shorter_run_is_not() {
+    let sha256 = "ab".repeat(32);
+    assert_eq!(redacted(&format!("\"{sha256}\"")), "\"<SHA256>\"");
+    assert_eq!(redacted(&"ab".repeat(33)), "ab".repeat(33));
 }
 
 #[test]

@@ -30162,3 +30162,271 @@ fn json_golden_show_over_several_ids() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     fixture::pin("show-many", &stdout(&out));
 }
+
+// ---------------------------------------------------------------------------
+// A revision per row of find --json (TASK-8b46b41ff47b)
+// ---------------------------------------------------------------------------
+
+/// Each row of a `find --json` document, keyed by id, as `(state, revision)`.
+///
+/// Read off the bytes and not parsed into a model: a row is an object opening
+/// on `{"id":"`, and the two keys are read inside it. A row with no
+/// `revision` key reads as the empty string, which no assertion below accepts.
+fn find_revisions(json: &str) -> BTreeMap<String, (String, String)> {
+    let key = |row: &str, name: &str| -> String {
+        let needle = format!("\"{name}\":\"");
+        row.find(&needle)
+            .map(|at| {
+                let rest = &row[at + needle.len()..];
+                rest[..rest.find('"').unwrap()].to_string()
+            })
+            .unwrap_or_default()
+    };
+    json.split("{\"id\":\"")
+        .skip(1)
+        .map(|row| {
+            let id = row[..row.find('"').unwrap()].to_string();
+            (id, (key(row, "state"), key(row, "revision")))
+        })
+        .collect()
+}
+
+fn assert_every_row_revised(rows: &BTreeMap<String, (String, String)>, json: &str) {
+    assert!(!rows.is_empty(), "the listing must have rows: {json}");
+    for (id, (_, revision)) in rows {
+        assert!(
+            revision.len() == 64 && revision.chars().all(|c| c.is_ascii_hexdigit()),
+            "the row of {id} carries no hex revision: {json}"
+        );
+    }
+}
+
+/// The rows of `ids` other than `moved` kept the revision they had.
+fn assert_only_moved(
+    before: &BTreeMap<String, (String, String)>,
+    after: &BTreeMap<String, (String, String)>,
+    moved: &str,
+    what: &str,
+) {
+    assert_ne!(
+        before[moved].1, after[moved].1,
+        "{what} must change the revision of {moved}"
+    );
+    for (id, (_, revision)) in before {
+        if id != moved {
+            assert_eq!(
+                &after[id].1, revision,
+                "{what} about {moved} moved the revision of {id}"
+            );
+        }
+    }
+}
+
+/// **A revision is the entity's bytes and its entries', and nothing else**
+/// (TASK-8b46b41ff47b).
+///
+/// Every clause through the binary, on one corpus: two runs print the same
+/// revisions; an edit of one file moves that row alone; a claim taken from a
+/// second worktree, which shares the claim refs and not the file, moves the
+/// row's state and leaves its revision; an `ank log` about a task moves that
+/// task's revision alone.
+#[test]
+fn find_json_revision_moves_with_the_entity_and_its_entries_and_nothing_else() {
+    let edited = "TASK-a0000000008b";
+    let held = "TASK-b0000000008b";
+    let logged = "TASK-c0000000008b";
+    let adr = "ADR-d0000000008b";
+    let r = Repo::new();
+    r.seed_task(edited, Some("It holds."));
+    r.seed_task_scoped(held, "crates/**");
+    r.seed_task_scoped(logged, "docs/**");
+    r.seed_adr(adr, "A rule.", "src/**");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed"]);
+    let find = || {
+        let out = r.ank("reader@ank", &["find", "--json"]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        let json = stdout(&out);
+        (find_revisions(&json), json)
+    };
+
+    let (first, json) = find();
+    assert_every_row_revised(&first, &json);
+    assert_eq!(first.len(), 4, "{json}");
+    let (again, _) = find();
+    assert_eq!(
+        first, again,
+        "two runs over one tree print the same revisions"
+    );
+
+    let path = r.0.join(".ank/entities").join(format!("{edited}.md"));
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\nOne more line of body.\n");
+    std::fs::write(&path, text).unwrap();
+    let (after_edit, json) = find();
+    assert_every_row_revised(&after_edit, &json);
+    assert_only_moved(&first, &after_edit, edited, "an edit of the file");
+
+    // The claim lands on a ref both worktrees share; the file it rewrites is
+    // the other worktree's, so this tree's bytes do not move.
+    let second = scratch::root().join(format!("ank-wt-8b46-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&second);
+    r.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        second.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let out = r.ank_at("other@ank", &["claim", held], &second);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let (after_claim, json) = find();
+    let _ = std::fs::remove_dir_all(&second);
+    assert_eq!(after_edit[held].0, "open", "{json}");
+    assert_eq!(
+        after_claim[held].0, "claimed:other@ank",
+        "the claim moves the row's state: {json}"
+    );
+    assert_eq!(
+        after_edit,
+        after_claim
+            .iter()
+            .map(|(id, (s, v))| {
+                let s = if id == held {
+                    after_edit[held].0.clone()
+                } else {
+                    s.clone()
+                };
+                (id.clone(), (s, v.clone()))
+            })
+            .collect::<BTreeMap<_, _>>(),
+        "a claim moves no revision, the held row's included: {json}"
+    );
+
+    let out = r.ank("reader@ank", &["claim", logged]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let (claimed, _) = find();
+    let out = r.ank("reader@ank", &["log", logged, "A note about the work."]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let (after_log, json) = find();
+    // The entry is a row of its own; the others are the four from before.
+    let entries: Vec<&String> = after_log
+        .keys()
+        .filter(|id| !claimed.contains_key(*id))
+        .collect();
+    assert_eq!(entries.len(), 1, "the log entry is listed as a row: {json}");
+    let after_log: BTreeMap<_, _> = after_log
+        .into_iter()
+        .filter(|(id, _)| claimed.contains_key(id))
+        .collect();
+    assert_only_moved(&claimed, &after_log, logged, "an ank log");
+}
+
+/// **Every row carries one, with `--all` and with `--peers`**
+/// (TASK-8b46b41ff47b). A peer's row carries the revision the peer's own
+/// listing gives it, so the field means one thing whichever corpus is asked.
+#[test]
+fn find_json_revision_is_on_every_row_with_all_and_with_peers() {
+    let peer = Repo::new();
+    peer.seed_task("TASK-e0000000008b", Some("It holds over there."));
+    peer.git(&["add", "-A"]);
+    peer.git(&["commit", "-qm", "peer"]);
+
+    let r = Repo::new().with_verifiers("verifiers:\n  ok:\n    run: echo fine\n");
+    r.seed_task_with("TASK-f0000000008b", Some("A criterion."), &["ok"]);
+    r.seed_task("TASK-f1000000008b", Some("Another."));
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed"]);
+    assert_eq!(
+        code(&r.ank("reader@ank", &["claim", "TASK-f0000000008b"])),
+        0
+    );
+    let out = r.ank("reader@ank", &["done"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let out = r.ank(
+        "reader@ank",
+        &["config", "peers.there", peer.0.to_str().unwrap()],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "done and peer"]);
+
+    let out = r.ank("reader@ank", &["find", "--all", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json = stdout(&out);
+    assert!(
+        json.contains("\"archived\":true"),
+        "the fixture must archive: {json}"
+    );
+    assert_every_row_revised(&find_revisions(&json), &json);
+
+    let out = r.ank("reader@ank", &["find", "--peers", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json = stdout(&out);
+    let rows = find_revisions(&json);
+    assert_every_row_revised(&rows, &json);
+    let out = peer.ank("reader@ank", &["find", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let own = find_revisions(&stdout(&out));
+    assert_eq!(
+        rows["TASK-e0000000008b"].1, own["TASK-e0000000008b"].1,
+        "a peer's row carries the revision its own listing gives it: {json}"
+    );
+}
+
+/// **The revision costs no git process** (TASK-8b46b41ff47b,
+/// ADR-cc65f1388a71). Counted with `GIT_TRACE` at an absolute path, one
+/// `trace: built-in: git` line per process, on one corpus with a declared
+/// peer, with and without `--peers`. The two numbers pinned are the ones the
+/// binary at ddc88345, before the field, printed on this fixture.
+#[test]
+fn find_json_starts_as_many_git_processes_as_before_the_revision() {
+    let peer = Repo::new();
+    peer.seed_task("TASK-e1000000008b", Some("It holds over there."));
+    peer.git(&["add", "-A"]);
+    peer.git(&["commit", "-qm", "peer"]);
+    let r = Repo::new();
+    for id in [
+        "TASK-f2000000008b",
+        "TASK-f3000000008b",
+        "TASK-f4000000008b",
+    ] {
+        r.seed_task(id, Some("It holds."));
+    }
+    r.seed_adr("ADR-d1000000008b", "A rule.", "src/**");
+    let out = r.ank(
+        "reader@ank",
+        &["config", "peers.there", peer.0.to_str().unwrap()],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-qm", "seed"]);
+    // Warm, so the count is the verb's and not a first index build's.
+    assert_eq!(code(&r.ank("reader@ank", &["find", "--json"])), 0);
+
+    let starts = |args: &[&str], tag: &str| -> usize {
+        let trace = r.0.join(format!("trace-{tag}.txt"));
+        let out = r
+            .ank_invocation("reader@ank", args, &r.0)
+            .env("GIT_TRACE", &trace)
+            .output()
+            .expect("the binary must have been built");
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        assert!(stdout(&out).contains("\"revision\":\""), "{}", stdout(&out));
+        let text = std::fs::read_to_string(&trace).expect("git must have written the trace");
+        let _ = std::fs::remove_file(&trace);
+        text.lines()
+            .filter(|l| l.contains("trace: built-in: git "))
+            .count()
+    };
+    assert_eq!(
+        (
+            starts(&["find", "--json"], "plain"),
+            starts(&["find", "--json", "--peers"], "peers")
+        ),
+        (4, 8),
+        "find --json, without and with --peers, starts this many git processes"
+    );
+}

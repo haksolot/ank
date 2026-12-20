@@ -304,3 +304,152 @@ fn a_record_with_no_state_an_unknown_state_or_a_missing_field_stays_corrupt() {
         );
     }
 }
+
+/// A second task, committed and pushed beside the fixture's, for a record
+/// that belongs to somebody else's work.
+fn another_task(f: &Fixture) -> String {
+    let said = f.ok(
+        OTHER,
+        &[
+            "new",
+            "task",
+            "--title",
+            "A task another binary holds",
+            "--scope",
+            "src/**",
+            "--criteria",
+            "Another criterion.",
+            "--no-verify",
+        ],
+    );
+    let at = said.find("TASK-").expect("new names the task it wrote");
+    let id = said[at..at + 17].to_string();
+    git(&f.repo, &["add", "-A"]);
+    git(&f.repo, &["commit", "-qm", "another"]);
+    git(&f.repo, &["push", "-q", "origin", "main"]);
+    id
+}
+
+/// The value of one top-level `key: value` line of a record.
+fn field(record: &str, key: &str) -> String {
+    record
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+        .unwrap_or_else(|| panic!("no {key} in {record}"))
+        .trim_matches(|c| c == '\'' || c == '"')
+        .to_string()
+}
+
+/// Issue #869: a record this build cannot read, on a claim ref for a task the
+/// caller does not hold, stops nothing but the verbs asked about that task.
+///
+/// Two kinds of unreadable: bytes that are no record at all, and a record a
+/// later binary wrote with a state this one does not know. For each, the
+/// holder's own `log` renews its claim, `release` hands its task back and
+/// `done` closes it, each naming the ref it could not read; and a verb asked
+/// about the task that record belongs to still refuses at code 9.
+#[test]
+fn an_unreadable_record_on_another_task_stops_only_the_verbs_asked_about_it() {
+    for (what, unreadable) in [
+        ("garbage", "this is: [not a record\n".to_string()),
+        (
+            "unknown state",
+            format!(
+                "state: lease\ntask: TASK-000000000000\nholder: {OTHER}\nclaimed: 2026-01-01T00:00:00Z\n"
+            ),
+        ),
+    ] {
+        let mut f = Fixture::new("ref-compat-unreadable-elsewhere");
+        let mut elsewhere = another_task(&f);
+        // The refs are read in refname order, and a reader that stops at the
+        // holder's own ref never meets one sorted after it: the unreadable
+        // record goes on the lower of the two, so the defect is reached
+        // whichever ids were minted.
+        if elsewhere > f.task {
+            std::mem::swap(&mut elsewhere, &mut f.task);
+        }
+        let theirs = format!("refs/ank/claims/{elsewhere}");
+        f.ok(HOLDER, &["claim", &f.task]);
+        f.put(&theirs, &unreadable);
+
+        // The holder's lease, forged to end now: whatever renewal writes
+        // after it is later, whatever second the verb runs in.
+        let mine = f.record(&f.claim_ref());
+        let claimed = field(&mine, "claimed");
+        let expires = field(&mine, "expires");
+        let forged = mine.replacen(
+            &format!("expires: {expires}"),
+            &format!("expires: {claimed}"),
+            1,
+        );
+        assert_ne!(forged, mine, "{what}: the expiry was rewritten");
+        f.put(&f.claim_ref(), &forged);
+
+        let out = f.ank(HOLDER, &["log", "working beside a record I cannot read"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{what}: log on the holder's own task: {}",
+            text(&out)
+        );
+        assert_eq!(
+            text(&out)
+                .matches(&format!("unreadable record on {theirs}"))
+                .count(),
+            1,
+            "{what}: log names the ref it could not read, once: {}",
+            text(&out)
+        );
+        let renewed = field(&f.record(&f.claim_ref()), "expires");
+        assert_ne!(
+            renewed, claimed,
+            "{what}: the log renewed the holder's claim"
+        );
+
+        let out = f.ank(
+            HOLDER,
+            &["log", &elsewhere, "writing on a task whose record is unreadable"],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(9),
+            "{what}: a verb asked about the unreadable task refuses: {}",
+            text(&out)
+        );
+        let out = f.ank(OTHER, &["claim", &elsewhere]);
+        assert_eq!(
+            out.status.code(),
+            Some(9),
+            "{what}: claiming the unreadable task refuses: {}",
+            text(&out)
+        );
+
+        let out = f.ank(HOLDER, &["release", "--reason", "handing it back"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{what}: release of the holder's own task: {}",
+            text(&out)
+        );
+        assert!(
+            text(&out).contains(&format!("unreadable record on {theirs}")),
+            "{what}: release names the ref it could not read: {}",
+            text(&out)
+        );
+
+        f.ok(HOLDER, &["claim", &f.task]);
+        let head = f.head();
+        let out = f.ank(HOLDER, &["done", "--proof", &format!("commit:{head}")]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{what}: done on the holder's own task: {}",
+            text(&out)
+        );
+        assert!(
+            text(&out).contains(&format!("unreadable record on {theirs}")),
+            "{what}: done names the ref it could not read: {}",
+            text(&out)
+        );
+    }
+}

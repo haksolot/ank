@@ -1857,6 +1857,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "--free keeps the open tasks no live claim's scope overlaps, and says how many it hid",
             "--all includes the entities in .ank/archive/entities/, each row marked archived; without it the archive is neither read nor listed",
             "--peers adds each declared peer's rows after this corpus's, read at the peer's default branch with its claims, addressed <id>@<peer>; --scope narrows this corpus only, and a peer that cannot be read is one warning",
+            "--json gives each row a revision, a hex digest of the entity's file and of the files of the log entries about it in identifier order: it moves when one of them does and only then; state, the coordination plane, and what derives from other entities, such as unblocks, are outside it, and without --all so are archived entries",
         ],
         refuses_globals: &[],
         // `corpus` and `results[].created` are the second demonstration of what
@@ -1865,12 +1866,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         // contract 1 (ADR-6fd69efb629c). `corpus` is optional and for the same
         // reason it is optional on `status` -- a tree with no history is the one
         // corpus that cannot be named, and `null` says so; `created` is not,
-        // because every entity the index holds has one.
+        // because every entity the index holds has one. `revision` is the third,
+        // on every row (TASK-8b46b41ff47b).
         output: &[
-            when("without --peers", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str)]))]),
+            when("without --peers", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str), f("revision", Type::Str)]))]),
             // Each row carries the declared peer it lives in, null for one of
             // this corpus (ADR-67f7abf3657e).
-            when("with --peers", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), opt("peer", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str)]))]),
+            when("with --peers", &[opt("corpus", Type::Str), f("total", Type::Num), f("shown", Type::Num), f("hidden", Type::Num), f("results", Type::Array(&[f("id", Type::Str), opt("peer", Type::Str), f("kind", Type::Str), f("status", Type::Str), f("state", Type::Str), f("title", Type::Str), f("created", Type::Str), f("archived", Type::Bool), opt("anchored_by", Type::Str), f("revision", Type::Str)]))]),
         ],
         owner_task: None,
     },
