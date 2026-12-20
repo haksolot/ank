@@ -9989,7 +9989,9 @@ pub fn amend(
                 "ank amend {prefix} --criteria \"<verifiable criterion>\""
             )))
         }
-        Some(c) => Some(claim::ensure_trailing_newline(c.trim())),
+        // Trailing whitespace only: the first line's indent is the criterion's
+        // shape, kept as `new task --criteria` keeps it (TASK-d39a2c4abd6f).
+        Some(c) => Some(crate::commands::ensure_newline(c)),
         None => None,
     };
     // Checked against what the binary carries before anything is loaded, as
