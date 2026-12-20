@@ -15041,7 +15041,7 @@ const NOT_A_PATH: [&str; 50] = [
     // command line (ADR-47e2ac102f58).
     "--remote",
     // A switch, and a release version: what `update` asks about is published
-    // somewhere else, and neither names a file (ADR-64f32c74a0f9).
+    // somewhere else, and neither names a file (ADR-35a57bfe4cde).
     "--check",
     "--version",
     "--reason",

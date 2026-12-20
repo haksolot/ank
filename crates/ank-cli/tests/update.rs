@@ -1,5 +1,5 @@
 //! `update`: the one verb that asks whether a newer release exists
-//! (ADR-64f32c74a0f9, §4).
+//! (ADR-35a57bfe4cde, §4).
 //!
 //! **Through the binary, against a bare repository standing in for the release
 //! repository.** The criterion is a statement about a process: what it prints,

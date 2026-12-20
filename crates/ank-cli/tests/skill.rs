@@ -277,7 +277,7 @@ fn help_order() -> Vec<String> {
 /// TASK-544ec9655570 that ships it.
 ///
 /// `update` was declared here ahead of the ratification of the §4 document
-/// that lists it (ADR-64f32c74a0f9), and left in the commit of
+/// that lists it (ADR-35a57bfe4cde), and left in the commit of
 /// TASK-161c402c27fb that ships it.
 ///
 /// `archive` was declared here ahead of the ratification of the §4 document
