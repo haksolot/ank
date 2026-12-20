@@ -1,0 +1,34 @@
+# TEMPORARY probe for TASK-44c27a5c7d03, reverted before the task closes.
+name: probe-44c2
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.head_ref == 'task/44c2-release-windows-hang'
+    name: probe / ${{ matrix.variant }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: alone-cargo
+            minutes: 6
+            run: cargo test --locked -p ank-cli --test integration --target x86_64-pc-windows-msvc -- --exact watch_remote::a_remote_that_never_answers_is_not_fetched_and_the_next_corpus_is_still_mirrored --nocapture
+          - variant: module-cargo
+            minutes: 10
+            run: cargo test --locked -p ank-cli --test integration --target x86_64-pc-windows-msvc -- watch_remote::
+          - variant: release-step
+            minutes: 70
+            run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v5
+      - name: toolchain
+        shell: bash
+        run: rustup toolchain install && rustc --version
+      - name: build
+        run: cargo test --locked --workspace --target x86_64-pc-windows-msvc --no-run
+      - name: probe
+        shell: pwsh
+        run: ./.github/scripts/probe-44c2.ps1 -Minutes ${{ matrix.minutes }} -Command '${{ matrix.run }}'
