@@ -25,9 +25,8 @@
 //!
 //! **This is a library, and the surface is the verb `ank watch`**
 //! (ADR-1ea31c2f3c5a). It was a sibling executable, and the file folded into the
-//! one binary every route carries for the reason ADR-8bd76e8d7c4e gave for
-//! `tui`: a separate file is invisible to precisely the people it exists for,
-//! and has to be distributed, documented and discovered as a third thing. What
+//! one binary every route carries: a separate file has to be distributed,
+//! documented and discovered as a third thing. What
 //! folded with it is the search for `ank`: this process *is* `ank`, so
 //! [`Address::exe`] is the dispatch's own `current_exe()`, and the beside-me /
 //! `PATH` / `ANK_BIN` ladder the sibling needed, along with the wrong answer it

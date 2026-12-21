@@ -5051,6 +5051,20 @@ fn a_verb_is_never_abbreviated() {
     assert!(said.contains("unknown command 'cl'"), "{said}");
 }
 
+/// The terminal reader left the workspace (ADR-b472abab1abd): `tui` is refused
+/// exactly as a verb that never existed is, and no listing offers it.
+#[test]
+fn tui_is_refused_like_any_unknown_verb() {
+    let r = Repo::new();
+    let out = r.ank("claude-code@ank", &["tui"]);
+    let said = stderr(&out);
+    assert_eq!(code(&out), 1, "{said}");
+    assert!(said.contains("unknown command 'tui'"), "{said}");
+    assert!(!said.contains("|tui|"), "the hint still offers tui: {said}");
+    let help = stdout(&ank_command().args(["help", "--json"]).output().unwrap());
+    assert!(!help.contains(r#""name":"tui""#), "{help}");
+}
+
 /// A second claim under one identity is refused (TASK-a548c95261a5).
 ///
 /// Observed while dogfooding: a task claimed in one terminal follows you into a
@@ -10309,7 +10323,7 @@ fn context_names_the_method_after_the_claim_done_ignores_it_and_amend_replaces_i
 }
 
 /// The document every other surface reads carries what the page names: `ank
-/// mcp` and `ank tui` see `context` only through `--json` (TASK-be0e6704e415).
+/// mcp` and any reader see `context` only through `--json` (TASK-be0e6704e415).
 #[test]
 fn context_json_carries_the_method_beside_the_criterion_and_null_without_one() {
     let r = Repo::new();
@@ -21445,8 +21459,8 @@ fn a_log_check_cannot_read_is_reported_rather_than_read_as_empty() {
 // Captured from the process and never from a function — the same distinction
 // this whole file exists for. What redacts a captured document and what compares
 // it to its fixture live in `tests/fixture/mod.rs`, because `schema.rs` and
-// `tui.rs` capture two of these documents and an integration test is a crate of
-// its own: a copy here would be a second redaction nothing holds to the first
+// `update.rs` capture some of these documents and an integration test is a
+// crate of its own: a copy here would be a second redaction nothing holds to the first
 // (TASK-7a9d945640e3).
 //
 // Bless a new or deliberately changed shape with
@@ -21938,8 +21952,9 @@ fn every_golden_conforms_to_the_shape_its_verb_declares() {
     // since TASK-a28199e148a1, which gave `show` over several ids one, mixing
     // a task and an ADR, and forty-three since TASK-bc7772260435, which gave
     // `find --fields` one, and forty-four since TASK-a510c7672b73, which gave
-    // `recall` one.
-    assert_eq!(checked, 44, "one fixture per document the surface returns");
+    // `recall` one; and forty-three again since TASK-e2bc8b2b2c03, which took
+    // `tui` and its fixture away with the terminal reader (ADR-b472abab1abd).
+    assert_eq!(checked, 43, "one fixture per document the surface returns");
     // **A declaration is unexercised when no instance of it anywhere carries a
     // row**, which is the reading this list is about (TASK-fbdf25e30058). It
     // used to be one instance at a time: a path went on the list every time the
@@ -28184,13 +28199,14 @@ fn a_swapped_write_returns_three_and_every_verb_that_swaps_lists_it() {
 /// to reach the work: thirteen exited 9 — `claim`, `log`, `done`, `release`,
 /// `accept`, `close`, `attest`, `amend`, `edit`, `tui`, `watch`, `init` and
 /// `update` — of which `claim`, `log`, `done`, `release`, `close`, `amend` and
-/// `init` listed nothing about an environment to repair.
+/// `init` listed nothing about an environment to repair. `tui` has left the
+/// workspace since, with the terminal reader (ADR-b472abab1abd).
 #[test]
 fn every_verb_that_needs_git_lists_the_environment_code() {
     let r = Repo::new();
     for verb in [
-        "claim", "log", "done", "release", "accept", "close", "attest", "amend", "edit", "tui",
-        "watch", "init", "update",
+        "claim", "log", "done", "release", "accept", "close", "attest", "amend", "edit", "watch",
+        "init", "update",
     ] {
         assert!(
             refusal_codes_of(&r, verb).contains(&9),
@@ -29262,7 +29278,7 @@ fn help_adds_no_verb_and_no_flag() {
     assert_eq!(
         listed_verbs(&listing).join(" "),
         "context claim show log verify done release new review accept read reject close amend \
-         attest find recall status graph scope tui mcp watch edit check migrate archive config \
+         attest find recall status graph scope mcp watch edit check migrate archive config \
          signers init skills hooks update help",
     );
     for verb in listed_verbs(&listing) {

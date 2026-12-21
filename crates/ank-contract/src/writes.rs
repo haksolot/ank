@@ -66,7 +66,7 @@ impl Writes {
 /// a verb's own index, which `writes` already ignores for the same reason.
 ///
 /// **A verb that runs other verbs declares what they may write**, as
-/// [`Writes`] does for `tui` and `mcp`: a reader of the table asking whether a
+/// [`Writes`] does for `mcp`: a reader of the table asking whether a
 /// call can leave something behind gets the answer the call can actually give.
 ///
 /// `crates/ank-cli/tests/writes.rs` runs every verb declaring

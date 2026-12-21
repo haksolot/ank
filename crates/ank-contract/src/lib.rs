@@ -29,9 +29,10 @@
 //! disagreeing.
 //!
 //! [`meaning`] is the third of that shape and the widest: what a status, a kind
-//! or a severity *means* has two renderers now — the CLI's hand-written ANSI and
-//! the terminal reader's — and ADR-1f70ce2c3eac permits the two renderers while
-//! forbidding the second table. So the table is here, holding roles and no
+//! or a severity *means* had two renderers — the CLI's hand-written ANSI and the
+//! terminal reader's, which now lives in a repository of its own
+//! (ADR-b472abab1abd) — and ADR-1f70ce2c3eac permits a renderer per surface
+//! while forbidding the second table. So the table is here, holding roles and no
 //! escape sequence, and each surface paints those roles its own way.
 
 /// The version of the machine contract every `--json` document is written

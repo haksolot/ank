@@ -10,10 +10,8 @@
 //!
 //! A rule that lives only in prose is a rule the second contributor breaks for a
 //! good reason, on a Tuesday, in a commit whose message explains why it is fine.
-//! So the rule is read back out of the build, the way
-//! `crates/ank-tui/tests/dependencies.rs` reads ADR-8bd76e8d7c4e's: `cargo tree`
-//! answers what this crate links, and the crate's own sources answer what it
-//! reaches for.
+//! So the rule is read back out of the build: `cargo tree` answers what this
+//! crate links, and the crate's own sources answer what it reaches for.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -106,9 +104,10 @@ fn the_graph_carries_neither_the_dispatch_nor_the_core() {
 /// `serde_json` reads JSON-RPC and the `--json` documents a call reads back,
 /// since `ank-contract::json` writes and does not read; `serde_yaml` is left
 /// with `corpora.yml`, the one document here that is YAML. Neither reader is a
-/// crate the tree did not already carry -- `serde_json` is `ank-tui`'s and
-/// `serde_yaml` is `ank-core`'s -- so the list grew by a name and the graph did
-/// not grow by a crate (TASK-1bc1186ad9e7).
+/// crate the tree did not already carry when it came -- `serde_json` was the
+/// terminal reader's, which has since left the workspace, and `serde_yaml` is
+/// `ank-core`'s -- so the list grew by a name and the graph did not grow by a
+/// crate (TASK-1bc1186ad9e7).
 #[test]
 fn the_crate_takes_nothing_the_tree_did_not_already_carry() {
     let tree = tree();

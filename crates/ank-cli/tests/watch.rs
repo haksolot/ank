@@ -8,7 +8,7 @@
 //! changes -- and none of them can be asserted from inside a function.
 //!
 //! **It sits here rather than in `crates/ank-daemon/tests/`** for the
-//! mechanical reason `tests/tui.rs` and `tests/mcp.rs` give: `CARGO_BIN_EXE_ank`
+//! mechanical reason `tests/mcp.rs` gives: `CARGO_BIN_EXE_ank`
 //! is defined only for the package that declares the binary, and the watcher
 //! stopped declaring one when it became a verb (TASK-9dd22f2b0430). The suite
 //! did not otherwise change shape -- it spawned a sibling executable and now
@@ -99,7 +99,7 @@ impl Home {
     /// The change stream, where this reader's environment puts it.
     ///
     /// Named through the contract rather than spelled here: the daemon writes
-    /// it and `ank-tui` follows it, and a suite carrying its own copy of the
+    /// it and a client follows it, and a suite carrying its own copy of the
     /// name would agree with a stream that moved.
     fn stream(&self) -> PathBuf {
         self.0.join("ank").join(events::STREAM_FILE)

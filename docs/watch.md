@@ -164,8 +164,8 @@ protocol:
   its beginning.
 
 **What it does not license.** Following the stream is not a second way into the
-corpus, and it must not become one. `ank tui` follows it and still reaches every
-byte it shows by running the CLI with `--json`, because the event says a corpus
+corpus, and it must not become one. A reader such as lazyank follows it and
+still reaches every byte it shows by running the CLI with `--json`, because the event says a corpus
 moved and nothing more. And an event is a repaint, never a write: the reader
 answers one by running `status` and `find`, and deliberately not `show`, which
 renews the lease when the id is the task the caller holds (ADR-0bb7ea8991bc). A

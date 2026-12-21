@@ -167,41 +167,6 @@ const HOOKS_STATUS_OUT: &[Field] = &[
     ),
 ];
 
-/// The opening frame of the reader, as data (§4, ADR-8bd76e8d7c4e).
-///
-/// `tui` draws a screen and, under `--json`, answers what that screen holds:
-/// the corpus it opened, who holds what, and the rows the list carries. It is
-/// the reader's own answer rather than a passthrough of the four verbs it runs,
-/// which is why it has a shape of its own here.
-const TUI_OUT: &[Field] = &[
-    f("corpus", Type::Str),
-    f("branch", Type::Str),
-    f("default_branch", Type::Str),
-    f("identity", Type::Str),
-    f("total", Type::Num),
-    f("shown", Type::Num),
-    f(
-        "claims",
-        Type::Array(&[
-            f("id", Type::Str),
-            f("short", Type::Str),
-            f("holder", Type::Str),
-            f("expires", Type::Str),
-            f("mine", Type::Bool),
-        ]),
-    ),
-    f(
-        "entities",
-        Type::Array(&[
-            f("id", Type::Str),
-            f("short", Type::Str),
-            f("kind", Type::Str),
-            f("status", Type::Str),
-            f("title", Type::Str),
-        ]),
-    ),
-];
-
 /// `context --since`: what moved since the holder's last work on the task it
 /// holds (ADR-894d4bfbf9bd). Every row is an id and the instant that named it,
 /// and never the content, which is what `show` answers.
@@ -1438,13 +1403,11 @@ pub const GROUPS: &[&str] = &[
 ///
 /// **One declaration, two renderings.** The set was a literal in `ank-cli` and
 /// a space-separated sentence in `config`'s own note, held together by a test
-/// that compared them; a third consumer arrived when the terminal reader had to
-/// list every key -- and the reader may not link `ank-cli` (ADR-8bd76e8d7c4e),
-/// so it could reach neither the list nor anything but the note's own bytes to
-/// split. What a caller needs is the set, so the set is what is declared, and
-/// the note is `concat!`-ed from it at compile time rather than written beside
-/// it. `ank-cli`'s `KEYS` is this constant, the note below is this constant,
-/// and a key added here reaches all three surfaces with no second edit.
+/// that compared them. What a caller needs is the set, so the set is what is
+/// declared, and the note is `concat!`-ed from it at compile time rather than
+/// written beside it. `ank-cli`'s `KEYS` is this constant, the note below is
+/// this constant, and a key added here reaches every surface with no second
+/// edit.
 ///
 /// A macro because a note is a `&'static str` inside a `const` table: joining a
 /// slice at run time would need an allocation the table cannot hold, and
@@ -2500,85 +2463,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: &[one(&[f("path", Type::Str), f("total", Type::Num), f("adr", Type::Array(ROW)), f("specs", Type::Array(ROW)), f("tasks", Type::Array(ROW))])],
         owner_task: None,
     },
-    // Beside `graph` and `scope`, which is the neighbourhood §4 puts it in: the
-    // verbs that answer *what is here* rather than change it. A reader that
-    // also acts does not become a different kind of verb -- what it acts
+    // Beside `graph` and `scope`, the neighbourhood §4 puts it in: a surface
+    // that answers *what is here* to a client with no shell at all. It does not
+    // become a different kind of verb by having a client, because what it acts
     // through is `claim`, `log` and `done`, run as a shell would run them
-    // (ADR-8bd76e8d7c4e).
-    CommandSpec {
-        name: "tui",
-        group: "look around",
-        renews: Renews::Never,
-        writes: Writes::Both,
-        outside: crate::writes::Outside::Files,
-        destructive: false,
-        open_world: false,
-        // It runs the CLI, and the CLI checks git per verb (ADR-9307e5d214a7).
-        // Requiring it here would refuse a reader over a corpus that four
-        // read-only verbs answer about perfectly well.
-        coordinates: false,
-        summary: "a full-screen reader over this corpus: every entity with its status, a body whole, what binds it, who holds what, and the blocked_by graph",
-        subcommands: &[],
-        kinds: &[],
-        min_positionals: 0,
-        max_positionals: 0,
-        positional_help: "",
-        flags: &[],
-        refuses: &[refuses(
-            ExitCode::Environment,
-            "no terminal on stdin and stdout: a screen cannot be drawn into a pipe",
-        ),
-            UNPARSEABLE_CALL,
-        ],
-        notes: &[
-            // "and writes nothing" stood here for as long as the reader only
-            // read, and stopped being true the day claim, log, release, done and
-            // amend became reachable from a selected entity (TASK-b50b340c0bb1).
-            // A help line narrower than the binary is read as the binary
-            // refusing, which is the failure §9 exists to prevent.
-            "it reaches the corpus only by running this binary with --json, and writes nothing on its own",
-            // "a short word and Enter" stood here while the reader took a line,
-            // and stopped being true when input became a keystroke
-            // (ADR-ac6be1ebe9aa); TASK-1a415107fd56 gave the writing verbs
-            // their own letters too. A help line narrower or wider than the
-            // binary is read as the binary refusing, which is the failure §9
-            // exists to prevent.
-            "every command is one key; ? lists them, q leaves",
-            // Said in the table so that every surface reading it says it
-            // before the call (GitHub #781): through `ank mcp` the child has
-            // a pipe for stdin and stdout, and refuses at exit 9.
-            "it needs a terminal on stdin and stdout, and refuses at exit 9 without one, through ank mcp included",
-            // **Six names stood here, and the sentence under them was true of
-            // six** (TASK-a836fdb2fca2). It said the verbs *act on the entity
-            // the focused panel names*, which is how the writing half works and
-            // is false of `ank new`, whose first positional is a kind, and of
-            // `ank config`, which names no entity at all. A note true of most
-            // of a list is a note the list cannot be held to, so this one is
-            // stated over the whole of them: what is true of every verb the
-            // reader spells is that none of them writes unconfirmed
-            // (ADR-ac6be1ebe9aa).
-            //
-            // **The names are §4's own order, and they are measured rather
-            // than remembered.** `crates/ank-tui` reads this note back through
-            // the binary and holds the list to its own key table, so a verb
-            // added to the reader and not to this line is a red suite instead
-            // of a help page that is short one verb. That check parses the
-            // names off the front: everything between "are " and the `;` is
-            // the list, separated by ", " and " and ".
-            "the verbs it spells are claim, log, done, release, new, accept, read, close, amend, attest, edit and config; none of them writes until the command line it composed is on the screen and confirmed",
-            "--json answers the opening frame as data and opens no session",
-        ],
-        refuses_globals: &[],
-        output: &[one(TUI_OUT)],
-        owner_task: None,
-    },
-    // After `tui`, which is the order §4 puts them in and the neighbourhood
-    // both belong to: a surface that answers *what is here* to a caller who
-    // cannot type the verbs themselves. `tui` serves the human at a terminal,
-    // this one serves the client with no shell at all. Neither becomes a
-    // different kind of verb by having a client, because what they act through
-    // is `claim`, `log` and `done`, run as a shell would run them
-    // (ADR-fd98f4bc6dea, ADR-8bd76e8d7c4e).
+    // (ADR-fd98f4bc6dea).
     CommandSpec {
         name: "mcp",
         group: "look around",
@@ -2629,9 +2518,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: &[],
         owner_task: None,
     },
-    // After `mcp`, which is §4's order, and in the same group for the reason §4
-    // gives when it says both are verbs for the reason `tui` is one: every
-    // route carries one executable (ADR-1ea31c2f3c5a), so a surface that is not
+    // After `mcp`, which is §4's order, and in the same group for the reason
+    // `mcp` is a verb: every route carries one executable (ADR-1ea31c2f3c5a), so a surface that is not
     // a verb is a surface that has to arrive beside the binary.
     //
     // **It is grouped with the verbs that look and never with the verbs that

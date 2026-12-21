@@ -456,8 +456,8 @@ fn help_names_the_flags_and_the_repository_seam() {
 }
 
 /// **The document is pinned by a golden** (ADR-6fd69efb629c), captured from the
-/// process. The running version is masked the way `tui.rs` masks what it knows
-/// is volatile: it moves at every release and the shape does not, and the test
+/// process. The running version is masked as what the test knows is volatile:
+/// it moves at every release and the shape does not, and the test
 /// knows the value because the build told it.
 #[test]
 fn the_check_document_is_pinned_by_a_golden() {

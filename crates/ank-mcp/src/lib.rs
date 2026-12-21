@@ -31,9 +31,8 @@
 //!
 //! **This is a library, and the surface is the verb `ank mcp`** (ADR-fd98f4bc6dea).
 //! It was a sibling executable, and the file folded into the one binary every
-//! route carries for the reason ADR-8bd76e8d7c4e gave for `tui`: a separate file
-//! is invisible to precisely the people it exists for, and has to be
-//! distributed, documented and discovered as a third thing.
+//! route carries (ADR-1ea31c2f3c5a): a separate file has to be distributed,
+//! documented and discovered as a third thing.
 //!
 //! **One executable is not one process, and that is what the fold left alone.**
 //! [`call`] still spawns `ank <verb> --repo <corpus> --json` per call. Linking

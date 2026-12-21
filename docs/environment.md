@@ -21,16 +21,16 @@ below adjust who is acting, where a file is found, and how output looks.
 | `COMPUTERNAME` | every verb, with `ANK_AGENT` unset | the `<hostname>` of the fallback identity, cut at its first dot and lowercased; the first of `COMPUTERNAME`, `HOSTNAME` set wins, and none asks the `hostname` program, then says `localhost` |
 | `HOSTNAME` | every verb, with `ANK_AGENT` unset | the `<hostname>` of the fallback identity, when `COMPUTERNAME` gives none |
 | `ANK_UPDATE_REPOSITORY` | `ank update` | the repository release tags are read from, in place of `https://github.com/haksolot/ank`; empty counts as unset |
-| `NO_COLOR` | every verb at a terminal, and `ank tui` | set and not empty, takes the colour and nothing else; the empty value is not an opt-out |
-| `TERM` | every verb at a terminal, and `ank tui` | `dumb` takes the colour, as `NO_COLOR=1` does, and draws the structure of `ank tui` in ASCII; on Windows, set at all, it says the console renders escape sequences |
+| `NO_COLOR` | every verb at a terminal | set and not empty, takes the colour and nothing else; the empty value is not an opt-out |
+| `TERM` | every verb at a terminal | `dumb` takes the colour, as `NO_COLOR=1` does; on Windows, set at all, it says the console renders escape sequences |
 | `WT_SESSION` | every verb at a Windows terminal | set, says the console renders escape sequences; with none of `WT_SESSION`, `TERM`, `TERM_PROGRAM`, `ConEmuANSI`, `ANSICON` set, the output is plain |
 | `TERM_PROGRAM` | every verb at a Windows terminal | set, says the console renders escape sequences |
 | `ConEmuANSI` | every verb at a Windows terminal | set, says the console renders escape sequences |
 | `ANSICON` | every verb at a Windows terminal | set, says the console renders escape sequences |
 | `EDITOR` | `ank edit` | the editor `ank edit <id>` opens when given no field to change; unset or blank, the verb refuses at exit 9 |
-| `APPDATA` | `ank config --user`, `--repo`, `ank mcp`, `ank watch`, `ank tui` | on Windows, the reader's configuration directory is `%APPDATA%\ank`; unset, a verb that needs it refuses at exit 9 |
-| `XDG_CONFIG_HOME` | `ank config --user`, `--repo`, `ank mcp`, `ank watch`, `ank tui` | elsewhere than Windows, the reader's configuration directory is `$XDG_CONFIG_HOME/ank`; empty counts as unset |
-| `HOME` | `ank config --user`, `--repo`, `ank mcp`, `ank watch`, `ank tui` | with `XDG_CONFIG_HOME` unset, the reader's configuration directory is `$HOME/.config/ank`; neither set, a verb that needs it refuses at exit 9 |
+| `APPDATA` | `ank config --user`, `--repo`, `ank mcp`, `ank watch` | on Windows, the reader's configuration directory is `%APPDATA%\ank`; unset, a verb that needs it refuses at exit 9 |
+| `XDG_CONFIG_HOME` | `ank config --user`, `--repo`, `ank mcp`, `ank watch` | elsewhere than Windows, the reader's configuration directory is `$XDG_CONFIG_HOME/ank`; empty counts as unset |
+| `HOME` | `ank config --user`, `--repo`, `ank mcp`, `ank watch` | with `XDG_CONFIG_HOME` unset, the reader's configuration directory is `$HOME/.config/ank`; neither set, a verb that needs it refuses at exit 9 |
 | `CLAUDE_CONFIG_DIR` | `ank hooks install claude`, `ank hooks remove claude` | the directory holding the `settings.json` the entries are written into and taken out of, as Claude Code reads it; unset or empty, `.claude` under the home directory, which is `HOME`, and the profile directory on Windows |
 | `HC_TERMINAL_ID` | `ank skills ank` | set and not empty, says the session runs in a herdr-core terminal, and the contract names `ank-herdr` among the skills; unset or empty, it does not |
 | `ANK_GUARD_CORPUS` | `ank hooks run claude pre-tool-use` | the level of `guard.corpus` for this session, `deny` or `off`, set by whoever launches the agent; it may tighten the level `.ank/config.yml` declares and never loosen it, so a looser or unknown value is ignored and the hook says so. Unset or empty, the declared level |

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ank-core", "crates/ank-contract", "crates/ank-cli", "crates/ank-mcp", "crates/ank-daemon", "crates/ank-tui"]
+members = ["crates/ank-core", "crates/ank-contract", "crates/ank-cli", "crates/ank-mcp", "crates/ank-daemon"]
 resolver = "2"
 
 # Clippy runs in CI with `-D warnings` on every platform, so a lint is either

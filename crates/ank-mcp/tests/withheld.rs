@@ -11,10 +11,9 @@
 //! **Why the binary is found rather than named.** `CARGO_BIN_EXE_ank` is
 //! defined only for the package that declares the binary, and that is
 //! `ank-cli`. So it is looked for beside the test executable, where cargo puts
-//! it, exactly as `crates/ank-tui/tests/terminal/mod.rs` does for the same
-//! reason -- and for the same reason neither crate may simply link the
-//! dispatch: `tests/dependencies.rs` forbids this one `ank-cli` outright
-//! (ADR-fd98f4bc6dea), and a `Command` in a test is not a link.
+//! it -- and this crate may not simply link the dispatch:
+//! `tests/dependencies.rs` forbids it `ank-cli` outright (ADR-fd98f4bc6dea),
+//! and a `Command` in a test is not a link.
 //!
 //! The fixture is a corpus rather than a bare directory because the server
 //! refuses to start without one: `ank mcp --repo <a directory with no .ank/>`
@@ -94,9 +93,8 @@ struct Corpus(PathBuf);
 
 impl Drop for Corpus {
     /// Stated over this run's own root and never over whatever path the field
-    /// happens to hold, for the reason `crates/ank-tui/tests/terminal/mod.rs`
-    /// records: a `Drop` that removes what it is handed removes a working tree
-    /// the first time somebody hands it one.
+    /// happens to hold: a `Drop` that removes what it is handed removes a
+    /// working tree the first time somebody hands it one.
     fn drop(&mut self) {
         if self.0.starts_with(scratch::root()) {
             let _ = std::fs::remove_dir_all(&self.0);

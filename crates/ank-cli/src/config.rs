@@ -1442,11 +1442,10 @@ fn corpora_file() -> Result<Option<CorporaFile>> {
 ///
 /// **The contract's own set, and no longer a literal here**
 /// (TASK-b08d090f699c). It was written out below and compared with `config`'s
-/// note by a test, which held two renderings in step; the terminal reader is a
-/// third consumer and may not link this crate (ADR-8bd76e8d7c4e), so the set
-/// moved to `ank-contract` -- where the note is rendered from it too. One
-/// table, three surfaces, and the test that compared the first two is now
-/// measuring a rendering rather than arbitrating between two memories.
+/// note by a test, which held two renderings in step, so the set moved to
+/// `ank-contract` -- where the note is rendered from it too. One table, every
+/// surface, and the test that compared the two is now measuring a rendering
+/// rather than arbitrating between two memories.
 pub const KEYS: &[&str] = ank_contract::verbs::CONFIG_KEYS;
 
 /// A dotted path, resolved against the closed key set.

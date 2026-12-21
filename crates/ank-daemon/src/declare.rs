@@ -169,7 +169,7 @@ impl std::fmt::Display for Skipped {
 /// It used to be written out here, because `ank-cli` is a binary with no
 /// library target and there was nowhere shared to put it. There is now: the
 /// change stream of TASK-2f7777a1fdff lands in this same directory and is
-/// followed out of it by `ank-tui`, so the rule moved to
+/// followed out of it by a client, so the rule moved to
 /// [`ank_contract::events::user_dir`] and this is the one name the rest of the
 /// crate uses. `the_watch_file_sits_beside_the_corpora_file` in this crate's
 /// suite still drives both binaries to assert `ank-cli`'s own copy agrees.
