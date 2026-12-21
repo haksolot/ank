@@ -2334,7 +2334,7 @@ pub fn render_json(view: &View, budget: usize) -> String {
         _ => None,
     };
     // What the page names beneath the criterion, and null wherever it names
-    // nothing: `ank mcp` and `ank tui` read this document and never the page
+    // nothing: `ank mcp` and any reader read this document and never the page
     // (TASK-be0e6704e415).
     let method = match &view.mode {
         Mode::Execution {

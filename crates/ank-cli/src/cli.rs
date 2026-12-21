@@ -1227,8 +1227,8 @@ fn mcp(inv: &Invocation, cwd: &std::path::Path, out: &mut dyn std::io::Write) ->
 /// the whole of the dispatch's knowledge of it: nothing above reads a watcher's
 /// state, nothing below waits for one.
 ///
-/// **The corpus is not required here, and that is the difference from `tui` and
-/// `mcp`.** Those two speak for the corpus the caller is standing in. This one
+/// **The corpus is not required here, and that is the difference from `mcp`.**
+/// That one speaks for the corpus the caller is standing in. This one
 /// speaks for the corpora the reader declared, in a file outside every
 /// repository (ADR-96174f1ac2b7) -- so requiring a `.ank/` under the working
 /// directory would make starting the watcher depend on where it was started
@@ -1943,9 +1943,10 @@ mod tests {
         // counting.
         assert_eq!(
             COMMANDS.len(),
-            34,
+            33,
             "every verb of §4, plus init and help from §9, reject and recall \
-             (ADR-67f7abf3657e). The surface is complete, so this number moves \
+             (ADR-67f7abf3657e), less tui, which left with the terminal reader \
+             (ADR-b472abab1abd). The surface is complete, so this number moves \
              only when the decision bounding it does"
         );
     }
@@ -2023,8 +2024,8 @@ mod tests {
         // routed today, and all must be clear of it.
         for routed in [
             "init", "help", "config", "claim", "context", "verify", "done", "log", "release",
-            "new", "find", "attest", "amend", "show", "edit", "migrate", "mcp", "watch",
-            "skills", "hooks", "update",
+            "new", "find", "attest", "amend", "show", "edit", "migrate", "mcp", "watch", "skills",
+            "hooks", "update",
         ] {
             assert_eq!(
                 spec_of(routed).unwrap().owner_task,

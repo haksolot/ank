@@ -3,7 +3,7 @@
 //!
 //! **Why the graph is read from cargo and not typed here.** A verifier whose
 //! `inputs` omit a crate its tests link is the false reuse ADR-a2faf59f6ce0
-//! names: `done` would reuse a green run of `ank-tui` after a change to
+//! names: `done` would reuse a green run of `ank-mcp` after a change to
 //! `ank-contract` it was never shown. The list of what each crate depends on is
 //! `cargo metadata`'s to answer, so a crate that gains a dependency turns this
 //! red the day it does, rather than the day somebody remembers.

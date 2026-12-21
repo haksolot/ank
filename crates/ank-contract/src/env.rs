@@ -142,17 +142,16 @@ pub const VARIABLES: &[Variable] = &[
     },
     Variable {
         name: NO_COLOR,
-        read_by: "every verb at a terminal, and `ank tui`",
+        read_by: "every verb at a terminal",
         changes: "set and not empty, takes the colour and nothing else; the empty value is \
                   not an opt-out",
         interface: true,
     },
     Variable {
         name: TERM,
-        read_by: "every verb at a terminal, and `ank tui`",
-        changes: "`dumb` takes the colour, as `NO_COLOR=1` does, and draws the structure of \
-                  `ank tui` in ASCII; on Windows, set at all, it says the console renders \
-                  escape sequences",
+        read_by: "every verb at a terminal",
+        changes: "`dumb` takes the colour, as `NO_COLOR=1` does; on Windows, set at all, it \
+                  says the console renders escape sequences",
         interface: true,
     },
     Variable {
@@ -189,21 +188,21 @@ pub const VARIABLES: &[Variable] = &[
     },
     Variable {
         name: APPDATA,
-        read_by: "`ank config --user`, `--repo`, `ank mcp`, `ank watch`, `ank tui`",
+        read_by: "`ank config --user`, `--repo`, `ank mcp`, `ank watch`",
         changes: "on Windows, the reader's configuration directory is `%APPDATA%\\ank`; \
                   unset, a verb that needs it refuses at exit 9",
         interface: true,
     },
     Variable {
         name: XDG_CONFIG_HOME,
-        read_by: "`ank config --user`, `--repo`, `ank mcp`, `ank watch`, `ank tui`",
+        read_by: "`ank config --user`, `--repo`, `ank mcp`, `ank watch`",
         changes: "elsewhere than Windows, the reader's configuration directory is \
                   `$XDG_CONFIG_HOME/ank`; empty counts as unset",
         interface: true,
     },
     Variable {
         name: HOME,
-        read_by: "`ank config --user`, `--repo`, `ank mcp`, `ank watch`, `ank tui`",
+        read_by: "`ank config --user`, `--repo`, `ank mcp`, `ank watch`",
         changes: "with `XDG_CONFIG_HOME` unset, the reader's configuration directory is \
                   `$HOME/.config/ank`; neither set, a verb that needs it refuses at exit 9",
         interface: true,

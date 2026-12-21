@@ -3583,10 +3583,9 @@ pub fn resolve_default_branch(
 /// disk: one of them has to hold the copy, and holding it where the others
 /// can name it is the difference between one copy and a dozen.
 ///
-/// **A copy of what `crates/ank-cli/tests/scratch/mod.rs` does**, for the
-/// reason `crates/ank-tui/tests/terminal/mod.rs` gives for the copy it
-/// carries: two crates share a test helper only through a dependency
-/// between them, and none of these three is worth adding for thirty lines.
+/// **A copy of what `crates/ank-cli/tests/scratch/mod.rs` does**: two
+/// crates share a test helper only through a dependency between them, and
+/// none is worth adding for thirty lines.
 /// Nothing under `src/` can name a module of an integration binary in any
 /// case, so the copy lands here rather than there (TASK-ac2ff41162c6).
 ///

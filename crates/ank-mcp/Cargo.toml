@@ -27,10 +27,8 @@ description = "The Ank protocol surface: every verb the CLI dispatches, over MCP
 
 # **A library, and no `[[bin]]`** (ADR-fd98f4bc6dea). The surface is the verb
 # `ank mcp`, so this crate is linked into the one executable every route carries
-# rather than shipped beside it -- the same shape `ank-tui` has, and folded for
-# the same reason ADR-8bd76e8d7c4e gave there: a separate file is invisible to
-# precisely the people it exists for, and has to be distributed, documented and
-# discovered as a third thing.
+# rather than shipped beside it (ADR-1ea31c2f3c5a): a separate file has to be
+# distributed, documented and discovered as a third thing.
 #
 # Declared rather than left to convention, because the absence of a second
 # executable is the thing this task changed and a reader looking for it should
@@ -55,16 +53,15 @@ ank-contract = { path = "../ank-contract" }
 # therefore could not send an emoji, a CJK character or an accented name through
 # any tool this surface offers. A repeated key was refused the same way, where a
 # JSON reader takes the last one. The superset claim is about the grammar and
-# never about the resolver, which is the reading `crates/ank-tui`'s manifest
-# already gave when it took `serde_json` for `--json`.
+# never about the resolver.
 #
-# **Still no new crate in the tree.** `serde_json` is already `ank-tui`'s and is
-# in the lockfile, so §13 spends nothing here; what changes is which of two
-# readers already present reads which document.
+# **No new crate in the tree when it came.** `serde_json` was already in the
+# lockfile, brought by the terminal reader that has since left the workspace
+# (ADR-b472abab1abd), so §13 spent nothing here; this crate is now the one that
+# carries it.
 #
-# `preserve_order` for `ank-tui`'s reason and one of this crate's: a call's
-# arguments reach the command line in the order the client wrote them, where
-# `serde_json`'s default map would sort them. The parser moved and nothing else
+# `preserve_order`: a call's arguments reach the command line in the order the
+# client wrote them, where `serde_json`'s default map would sort them. The parser moved and nothing else
 # did.
 serde_json = { version = "1", features = ["preserve_order"] }
 # **YAML, for the one document that is YAML.** `corpora.yml` is the reader's

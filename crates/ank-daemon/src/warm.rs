@@ -12,9 +12,9 @@
 //! So this spawns `ank` and asks it for a listing. That is also what keeps
 //! ADR-4b45f344344f's first clause true by construction: a process that has to
 //! run the CLI to learn anything is not a second dispatch path, because it has
-//! no dispatch of its own to be one. It is the rule ADR-8bd7ea0e8f2b already
-//! set for the terminal reader, applied to the one other thing that reads a
-//! corpus it did not write.
+//! no dispatch of its own to be one. It is the rule ADR-b472abab1abd sets for
+//! any reader, applied to the one thing in this tree that reads a corpus it
+//! did not write.
 //!
 //! **The `ank` it spawns is handed to it, and is this very process**
 //! ([`crate::Address::exe`]). While the watcher was a sibling executable it had

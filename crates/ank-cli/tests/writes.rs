@@ -460,11 +460,6 @@ const LOUD_OUTSIDE: &[(&str, Option<&[&str]>, &str)] = &[
         "it replaces this binary with a release it downloads",
     ),
     (
-        "tui",
-        None,
-        "it composes config --user among the verbs it spells, and needs a terminal to run at all",
-    ),
-    (
         "mcp",
         None,
         "it is the server, and runs any verb a client calls, the writers above included",

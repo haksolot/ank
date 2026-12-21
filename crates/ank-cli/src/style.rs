@@ -19,7 +19,7 @@
 //! expected to reach for `libc`, and did not need to.
 //!
 //! **What a status means is not decided here.** ADR-1f70ce2c3eac moved the
-//! meaning to `ank-contract::meaning`, where the terminal reader can read it
+//! meaning to `ank-contract::meaning`, where any other surface can read it
 //! too, and left the escape sequences behind. So this file holds two things and
 //! not three: the eight codes, and a [`Role`] -> code mapping that is total. It
 //! holds no table of statuses at all — a status reaches a code by way of the

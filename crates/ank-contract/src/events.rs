@@ -26,7 +26,8 @@
 //! costs no platform code, which a socket would on Windows.
 //!
 //! **This module is shared because a stream has two ends.** `ank-daemon` writes
-//! it and `ank-tui` follows it; the key names, the schema number, the vocabulary
+//! it and a client follows it -- the terminal reader, lazyank, lives in a
+//! repository of its own (ADR-b472abab1abd); the key names, the schema number, the vocabulary
 //! of changes and the escaper have to be one thing or they are two things that
 //! will disagree, and the disagreement would land on whoever wrote a third
 //! reader. That is the reason this crate exists, applied to a surface that is
@@ -158,7 +159,7 @@ impl Event {
 /// name a relative path under whatever directory the process happens to be in.
 ///
 /// **The rule lives here because two crates now need it.** `ank-daemon` reads
-/// its declaration from this directory and writes the stream into it; `ank-tui`
+/// its declaration from this directory and writes the stream into it; a client
 /// follows the stream out of it. A copy in each is a rule written twice, and
 /// this crate is where this project puts the thing that must not be written
 /// twice. `ank-cli` keeps its own for `ank config --user`, because it is a

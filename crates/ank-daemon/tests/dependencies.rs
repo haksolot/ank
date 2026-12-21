@@ -13,11 +13,10 @@
 //! A rule that lives only in prose is a rule the second contributor breaks for a
 //! good reason, on a Tuesday, in a commit whose message explains why it is fine.
 //! So the rule is read back out of the build, the way
-//! `crates/ank-mcp/tests/dependencies.rs` and `crates/ank-tui/tests/dependencies.rs`
-//! read theirs: `cargo tree` answers what this crate links, and the crate's own
+//! `crates/ank-mcp/tests/dependencies.rs` reads its own: `cargo tree` answers what this crate links, and the crate's own
 //! sources answer what it reaches for.
 //!
-//! **What this crate may do that those two may not is spawn `git`**, and the
+//! **What this crate may do that `ank-mcp` may not is spawn `git`**, and the
 //! assertions below say so rather than copying a prohibition that does not
 //! belong here. Mirroring `refs/ank/*` into a tracking namespace is the one
 //! thing ADR-4b45f344344f has this process write into somebody else's
@@ -166,7 +165,7 @@ fn the_crate_declares_a_library_and_no_binary() {
         !declarations.contains(&"[[bin]]"),
         "the crate declares an executable again: ank ships one, and a surface \
          that is not a verb has to be distributed, documented and discovered as \
-         a third thing (ADR-8bd76e8d7c4e, ADR-1ea31c2f3c5a)"
+         a third thing (ADR-1ea31c2f3c5a)"
     );
     assert!(
         !manifest().join("src/main.rs").exists(),

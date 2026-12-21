@@ -10,8 +10,7 @@
 //! sit in `crates/ank-mcp` and spawn `ank-mcp`, because there was a second
 //! executable to spawn. There is not: the surface is a verb, `crates/ank-mcp` is
 //! a library linked into the one binary, and `CARGO_BIN_EXE_ank` is defined only
-//! for the package that declares that binary -- which is the same mechanical
-//! reason `tests/tui.rs` gives for sitting here. A suite that could not name the
+//! for the package that declares that binary. A suite that could not name the
 //! binary would be back to testing the function instead of the process.
 //!
 //! Three claims about the surface are asserted here and all three come from the
@@ -1239,7 +1238,6 @@ const LEGAL_CALLS: &[(&str, &str)] = &[
     ("edit", r#"{"arguments":["TASK-000000000000"]}"#),
     ("graph", r#"{}"#),
     ("scope", r#"{"arguments":["src/main.rs"]}"#),
-    ("tui", r#"{}"#),
     ("mcp", r#"{}"#),
     ("watch", r#"{}"#),
     ("check", r#"{"arguments":["src"]}"#),
@@ -1583,18 +1581,15 @@ fn a_call_that_answers_a_document_carries_it_as_structured_content() {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
-/// `ank_tui` says it needs a terminal and `ank_mcp` says it is the server
-/// itself, in the description a client reads before calling either, and both
-/// are what the call then does (GitHub #781).
+/// `ank_mcp` says it is the server itself, in the description a client reads
+/// before calling it (GitHub #781), and no `ank_tui` is listed any more: the
+/// terminal reader left the workspace (ADR-b472abab1abd).
 #[test]
-fn the_terminal_and_the_server_say_so_before_they_are_called() {
+fn the_server_says_so_before_it_is_called_and_no_reader_is_listed() {
     let repo = corpus();
     let replies = talk(
         &repo,
-        &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ank_tui","arguments":{}}}"#,
-        ],
+        &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#],
     );
     let doc: serde_yaml::Value = serde_yaml::from_str(&replies[0]).unwrap();
     let description = |tool: &str| {
@@ -1607,17 +1602,15 @@ fn the_terminal_and_the_server_say_so_before_they_are_called() {
             .unwrap_or_else(|| panic!("{tool} is not listed"))
             .to_string()
     };
-    let tui = description("ank_tui");
-    assert!(tui.contains("needs a terminal"), "{tui}");
     let mcp = description("ank_mcp");
     assert!(mcp.contains("is the server itself"), "{mcp}");
-    // And the description is true of the call: over a pipe the terminal reader
-    // refuses on its environment.
-    assert_eq!(
-        field(&replies[1], "exitCode").as_deref(),
-        Some("9"),
-        "{}",
-        replies[1]
+    assert!(
+        !doc["result"]["tools"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"].as_str() == Some("ank_tui")),
+        "ank_tui is still listed"
     );
     let _ = std::fs::remove_dir_all(&repo);
 }

@@ -93,8 +93,8 @@ compare() {
 
 # The two crates whose version a release is about: `ank-cli` is the executable
 # every route carries, and `ank-core` is what it is. The libraries linked into
-# it -- the verb table, the protocol surface, the watcher, the terminal reader
-# -- are not gated here, for the reason ADR-1ea31c2f3c5a removed the gate that
+# it -- the verb table, the protocol surface, the watcher -- are not gated
+# here, for the reason ADR-1ea31c2f3c5a removed the gate that
 # used to be: nothing published carries any of them as a file of its own, so a
 # version they disagree on is not a version anybody downloads.
 #

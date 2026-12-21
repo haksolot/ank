@@ -1403,13 +1403,11 @@ pub const GROUPS: &[&str] = &[
 ///
 /// **One declaration, two renderings.** The set was a literal in `ank-cli` and
 /// a space-separated sentence in `config`'s own note, held together by a test
-/// that compared them; a third consumer arrived when the terminal reader had to
-/// list every key -- and the reader may not link `ank-cli` (ADR-8bd76e8d7c4e),
-/// so it could reach neither the list nor anything but the note's own bytes to
-/// split. What a caller needs is the set, so the set is what is declared, and
-/// the note is `concat!`-ed from it at compile time rather than written beside
-/// it. `ank-cli`'s `KEYS` is this constant, the note below is this constant,
-/// and a key added here reaches all three surfaces with no second edit.
+/// that compared them. What a caller needs is the set, so the set is what is
+/// declared, and the note is `concat!`-ed from it at compile time rather than
+/// written beside it. `ank-cli`'s `KEYS` is this constant, the note below is
+/// this constant, and a key added here reaches every surface with no second
+/// edit.
 ///
 /// A macro because a note is a `&'static str` inside a `const` table: joining a
 /// slice at run time would need an allocation the table cannot hold, and
@@ -2520,9 +2518,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: &[],
         owner_task: None,
     },
-    // After `mcp`, which is §4's order, and in the same group for the reason §4
-    // gives when it says both are verbs for the reason `tui` is one: every
-    // route carries one executable (ADR-1ea31c2f3c5a), so a surface that is not
+    // After `mcp`, which is §4's order, and in the same group for the reason
+    // `mcp` is a verb: every route carries one executable (ADR-1ea31c2f3c5a), so a surface that is not
     // a verb is a surface that has to arrive beside the binary.
     //
     // **It is grouped with the verbs that look and never with the verbs that

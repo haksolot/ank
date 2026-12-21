@@ -2,12 +2,10 @@
 //! and the comparison that pins it (TASK-7a9d945640e3).
 //!
 //! ADR-6fd69efb629c asks for a golden fixture per document the surface returns,
-//! and three suites capture them: `cli.rs` twenty-six, `schema.rs` `read`, and
-//! `tui.rs` `tui`, whose document only exists on a terminal (`ank tui --json`
-//! refuses at exit 9 into a pipe) so the pseudo-terminal harness is the one
-//! place it can be captured. An integration test is a crate of its own, so a
-//! function in `cli.rs` is not reachable from either of the others: this module
-//! is compiled into all three, which is what makes one redaction serve them.
+//! and several suites capture them: `cli.rs` most, `schema.rs` `read`, and
+//! others one or two each. An integration test is a crate of its own, so a
+//! function in `cli.rs` is not reachable from the others: this module is
+//! compiled into each, which is what makes one redaction serve them.
 //!
 //! **The masks are what make a captured document comparable at all**, and they
 //! have to be the same masks for every file in the directory: an instant, and

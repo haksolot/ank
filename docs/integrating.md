@@ -9,6 +9,14 @@ watcher](watch.md) is the optional process that tells a reader a corpus moved.
 
 What costs such a reader real time to discover is below.
 
+This repository ships no reader of its own (ADR-b472abab1abd). The terminal
+reader is lazyank, in the repository
+[haksolot/lazyank](https://github.com/haksolot/lazyank), and it stands exactly
+where any reader stands: it runs a released `ank` with `--json`,
+and learns that a corpus moved from the event stream [`ank watch`](watch.md)
+serves. Nothing on this page is written for it in particular, and nothing it
+needs is withheld from you.
+
 ## The entry point is `ank help --json`
 
 Not this document, and not the source. The surface describes itself, and the
