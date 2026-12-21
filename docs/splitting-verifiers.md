@@ -141,7 +141,10 @@ earlier answer.
 ## What is never reused
 
 A failure is never reused, nor a run from another machine, nor an attestation,
-nor a run older than `proof.reuse_max_age` (default `24h`). `ank done --fresh`
+nor a run older than `proof.reuse_max_age` (default `24h`). Nor a verifier
+stopped because another failed first: `done` starts the verifiers that took
+least time last time first, stops the rest at the first failure, and a stopped
+run has no answer to reuse. `ank done --fresh`
 runs every verifier regardless. And `ank verify` is never a substitute for
 `done`: a task closes only when `done` has recorded its proof, whether the runs
 behind that proof were started by `done` itself or found waiting.

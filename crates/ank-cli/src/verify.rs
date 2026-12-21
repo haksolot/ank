@@ -374,6 +374,9 @@ pub struct Run {
     /// Seconds since the epoch.
     pub at: i64,
     pub reference: String,
+    /// How long the run took, `None` for an entry written before durations
+    /// were recorded (TASK-5733fc48b9b5): it still reads, and is still reused.
+    pub duration: Option<Duration>,
 }
 
 /// The registry directory of the repository `worktree` belongs to.
@@ -401,6 +404,12 @@ pub fn record(dir: &Path, run: &Run) -> std::io::Result<()> {
         run.at,
         run.reference,
     );
+    // One more line, after the ones every earlier binary reads by name: a
+    // reader that does not know it skips it, so the format only gains.
+    let text = match run.duration {
+        Some(d) => format!("{text}duration: {:.3}\n", d.as_secs_f64()),
+        None => text,
+    };
     let name = run.key.file_name();
     let tmp = dir.join(format!(".{name}.{}", std::process::id()));
     std::fs::write(&tmp, text)?;
@@ -425,10 +434,17 @@ pub fn lookup(dir: &Path, key: &RunKey) -> Option<Run> {
         by: field("by")?,
         at: field("at")?.parse().ok()?,
         reference: field("ref")?,
+        duration: field("duration").and_then(|d| parse_duration(&d)),
     };
     // The file name is a digest of the key, so this only ever disagrees on a
     // file somebody wrote by hand, and then it is not this key's entry.
     (run.key == *key).then_some(run)
+}
+
+/// A recorded duration, seconds with a fraction; `None` for anything else.
+fn parse_duration(text: &str) -> Option<Duration> {
+    let secs: f64 = text.trim().parse().ok()?;
+    (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
 }
 
 /// The entry `done` may reuse for `key` at `now`: passing, and no older than
@@ -437,6 +453,54 @@ pub fn reusable(dir: &Path, key: &RunKey, now: i64, max_age: Duration) -> Option
     let run = lookup(dir, key)?;
     let age = now.saturating_sub(run.at);
     (run.ok && run.code == Some(0) && age >= 0 && (age as u64) <= max_age.as_secs()).then_some(run)
+}
+
+/// The duration of the most recent recorded run of each verifier `names`
+/// lists, whatever its key (TASK-5733fc48b9b5): what it cost last time, read
+/// from the registry rather than declared, since a declared cost goes stale.
+/// An entry written before durations were recorded is passed over, so a name
+/// whose every entry predates them has no cost.
+pub fn last_durations(dir: &Path, names: &[String]) -> Vec<Option<Duration>> {
+    let mut latest: Vec<Option<(i64, Duration)>> = vec![None; names.len()];
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![None; names.len()];
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix(": "))
+        };
+        let (Some(verifier), Some(at), Some(duration)) = (
+            field("verifier"),
+            field("at").and_then(|a| a.parse::<i64>().ok()),
+            field("duration").and_then(parse_duration),
+        ) else {
+            continue;
+        };
+        let name = verifier.rsplit_once('@').map_or(verifier, |(n, _)| n);
+        for (i, wanted) in names.iter().enumerate() {
+            if wanted == name && latest[i].is_none_or(|(seen, _)| at > seen) {
+                latest[i] = Some((at, duration));
+            }
+        }
+    }
+    latest.into_iter().map(|l| l.map(|(_, d)| d)).collect()
+}
+
+/// The order to start verifiers in, as indices into `costs`: the cheapest
+/// known first, every unknown after every known one, and declared order
+/// wherever costs tie or are unknown.
+pub fn cheapest_first(costs: &[Option<Duration>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..costs.len()).collect();
+    // Stable, so a tie keeps declared order.
+    order.sort_by_key(|&i| (costs[i].is_none(), costs[i]));
+    order
 }
 
 /// Records one entry per verifier in `ran` that finished, pass or fail, at the
@@ -465,6 +529,7 @@ pub fn record_outcomes(
             by: identity.to_string(),
             at,
             reference: o.reference(head, false),
+            duration: Some(o.elapsed),
         };
         if let Err(e) = record(dir, &run) {
             crate::cli::warn(
@@ -674,7 +739,10 @@ pub fn run_verb(
     });
     let head = crate::git::run(&repo.worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
 
-    let outcomes = crate::done::run_concurrently(
+    let crate::done::Ran {
+        outcomes,
+        first_failure,
+    } = crate::done::run_concurrently(
         repo,
         cfg,
         &selected,
@@ -702,24 +770,29 @@ pub fn run_verb(
     }
 
     // Reported in configuration order once all have finished, and the first
-    // failure in that order is the answer, as `done` reports it.
+    // failure in time is the answer, printed last, as `done` reports it
+    // (TASK-5733fc48b9b5).
+    let mut outcomes: Vec<Option<Result<Option<Outcome>>>> =
+        outcomes.into_iter().map(Some).collect();
+    let failed = first_failure.map(|i| (i, outcomes[i].take()));
     let mut rows: Vec<(String, Outcome)> = Vec::new();
     for (name, outcome) in selected.iter().zip(outcomes) {
-        let Some(outcome) = outcome? else { break };
-        let err = style.on_stderr();
-        eprintln!(
-            "running: {name} ... {} ({:.1}s)",
-            if outcome.ok {
-                err.green("ok")
-            } else {
-                err.red("FAILED")
-            },
-            outcome.elapsed.as_secs_f64()
-        );
-        if !outcome.ok {
-            return Err(failure(&outcome, &cfg.verifiers[name].run));
-        }
+        let Some(Ok(Some(outcome))) = outcome else {
+            continue;
+        };
+        print_progress(name, &outcome, style);
         rows.push((name.clone(), outcome));
+    }
+    if let Some((i, outcome)) = failed {
+        let name = &selected[i];
+        return match outcome {
+            Some(Err(e)) => Err(e),
+            Some(Ok(Some(outcome))) => {
+                print_progress(name, &outcome, style);
+                Err(failure(&outcome, &cfg.verifiers[name].run))
+            }
+            _ => unreachable!("the first failure is a verifier that answered no"),
+        };
     }
 
     if inv.json() {
@@ -757,6 +830,21 @@ pub fn run_verb(
         }
     }
     Ok(ExitCode::Ok)
+}
+
+/// The progress line of one verifier that ran, on standard error, for
+/// `done` and `verify` alike.
+pub(crate) fn print_progress(name: &str, outcome: &Outcome, style: crate::style::Style) {
+    let err = style.on_stderr();
+    eprintln!(
+        "running: {name} ... {} ({:.1}s)",
+        if outcome.ok {
+            err.green("ok")
+        } else {
+            err.red("FAILED")
+        },
+        outcome.elapsed.as_secs_f64()
+    );
 }
 
 /// Locates a POSIX shell.
@@ -1259,6 +1347,16 @@ mod tests {
 
     fn cwd() -> PathBuf {
         std::env::temp_dir()
+    }
+
+    #[test]
+    fn the_cheapest_known_starts_first_and_unknowns_keep_declared_order_after() {
+        let s = |n: u64| Some(Duration::from_secs(n));
+        assert_eq!(
+            cheapest_first(&[None, s(30), s(1), None, s(1)]),
+            vec![2, 4, 1, 0, 3]
+        );
+        assert_eq!(cheapest_first(&[None, None]), vec![0, 1]);
     }
 
     #[test]

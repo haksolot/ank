@@ -758,13 +758,11 @@ fn run_verifiers(
         .map(|(n, _)| n.clone())
         .collect();
 
-    // Side by side, at most `verifier_jobs` at once (TASK-26eab418555a), and
-    // answering exactly what a run one after another would have answered: the
-    // first failure *in declared order* is the one reported, whatever failed
-    // first in time, and nothing is recorded. A verifier declared after a
-    // failure can no longer change that answer, so it is not started, and
-    // killed if it already was; one declared before it still can, so it is
-    // waited for.
+    // Side by side, at most `verifier_jobs` at once (TASK-26eab418555a), the
+    // one that cost least last time first, and the first failure *in time* is
+    // the answer (TASK-5733fc48b9b5): nothing starts after it and whatever is
+    // running is killed, so a cheap failure never waits behind an expensive
+    // verifier declared before it.
     let task = id.to_string();
     // One task's verifiers at a time per repository (ADR-eab130f731f3), held
     // until every one of them has finished. Nothing to run, nothing to hold: a
@@ -780,7 +778,10 @@ fn run_verifiers(
         scope,
         base: base.as_deref(),
     };
-    let outcomes = run_concurrently(
+    let Ran {
+        outcomes,
+        first_failure,
+    } = run_concurrently(
         repo,
         cfg,
         &to_run,
@@ -804,7 +805,14 @@ fn run_verifiers(
         verify::record_outcomes(dir, &ran, &outcomes, reuse.identity, head, style);
     }
 
-    let mut outcomes = outcomes.into_iter();
+    // The failure first, if there is one: the proofs gathered beside it are
+    // discarded with the transition, since a partial verification anchors
+    // nothing, and the lines printed are what finished, in declared order,
+    // with the failure last.
+    let mut outcomes: Vec<Option<Result<Option<verify::Outcome>>>> =
+        outcomes.into_iter().map(Some).collect();
+    let failure = first_failure.map(|i| (to_run[i].clone(), outcomes[i].take()));
+    let mut ran = to_run.iter().zip(outcomes);
     let mut proofs = Vec::new();
     for (name, reused) in declared.iter().zip(reused) {
         if let Some(run) = reused {
@@ -831,9 +839,12 @@ fn run_verifiers(
             });
             continue;
         }
-        // `None` only ever follows a failure, which returned below first.
-        let Some(outcome) = outcomes.next().unwrap_or(Ok(None))? else {
-            break;
+        let outcome = match ran.next().and_then(|(_, o)| o) {
+            // The failure, taken out above, one killed or never started
+            // because of it, or one that could not run after it, too late to
+            // be the answer: none has a line here.
+            None | Some(Ok(None)) | Some(Err(_)) => continue,
+            Some(Ok(Some(outcome))) => outcome,
         };
         let def = cfg
             .verifier(name)
@@ -847,33 +858,7 @@ fn run_verifiers(
         // one, and progress belongs on stderr for a human too. Printed here, in
         // declared order and once all have finished, rather than as each
         // finishes: the lines read as the sequential run's did.
-        let err = style.on_stderr();
-        eprintln!(
-            "running: {name} ... {} ({:.1}s)",
-            if outcome.ok {
-                err.green("ok")
-            } else {
-                err.red("FAILED")
-            },
-            outcome.elapsed.as_secs_f64()
-        );
-        if !outcome.ok {
-            // Every proof already gathered is discarded with the transition: a
-            // partial verification anchors nothing.
-            // The tail first and the refusal last, so the line naming the
-            // verifier and the command to rerun it is the last a reader sees.
-            for line in &outcome.tail {
-                eprintln!("  {line}");
-            }
-            if let Some(path) = &outcome.kept {
-                eprintln!("output kept: {}", path.display());
-            }
-            return Ok(Err(Failed {
-                error: verify::failure(&outcome, &def.run),
-                verifier: name.clone(),
-                kept: outcome.kept.clone(),
-            }));
-        }
+        verify::print_progress(name, &outcome, style);
         proofs.push(Proof {
             proof_type: ProofType::Test,
             reference: outcome.reference(head, false),
@@ -890,7 +875,31 @@ fn run_verifiers(
             by: None,
         });
     }
-    Ok(Ok(proofs))
+    let Some((name, failed)) = failure else {
+        return Ok(Ok(proofs));
+    };
+    let outcome = match failed {
+        Some(Err(e)) => return Err(e),
+        Some(Ok(Some(outcome))) => outcome,
+        _ => unreachable!("the first failure is a verifier that answered no"),
+    };
+    let def = cfg
+        .verifier(&name)
+        .expect("an undeclared verifier is an error, never a failure");
+    verify::print_progress(&name, &outcome, style);
+    // The tail first and the refusal last, so the line naming the verifier and
+    // the command to rerun it is the last a reader sees.
+    for line in &outcome.tail {
+        eprintln!("  {line}");
+    }
+    if let Some(path) = &outcome.kept {
+        eprintln!("output kept: {}", path.display());
+    }
+    Ok(Err(Failed {
+        error: verify::failure(&outcome, &def.run),
+        verifier: name,
+        kept: outcome.kept.clone(),
+    }))
 }
 
 /// A verifier that ran and said no: the code 5 to return, and what `done
@@ -901,9 +910,28 @@ struct Failed {
     kept: Option<std::path::PathBuf>,
 }
 
-/// Runs `declared` on at most `jobs` threads and hands back one result per
-/// verifier, in declared order. `Ok(None)` is a verifier that was not started,
-/// or was killed, because one declared before it had already failed.
+/// What [`run_concurrently`] hands back: one result per verifier, in declared
+/// order, and which of them failed first in time.
+pub(crate) struct Ran {
+    /// `Ok(None)` is a verifier that was not started, or was killed, because
+    /// another had already failed.
+    pub outcomes: Vec<Result<Option<verify::Outcome>>>,
+    /// The index, in declared order, of the first verifier to fail in time:
+    /// the one reported, whatever was declared before it.
+    pub first_failure: Option<usize>,
+}
+
+/// Runs `declared` on at most `jobs` threads, starting them in the order the
+/// registry says is cheapest (TASK-5733fc48b9b5), and hands back one result per
+/// verifier, in declared order.
+///
+/// **The first failure in time stops the rest.** Nothing is started after it,
+/// and whatever is running is killed, its process tree with it: a killed
+/// verifier has no answer, so it is recorded as nothing and the next `done`
+/// runs it again. That policy was measured against letting the others finish
+/// and recording them, over the fail-fix-retry cycle, and cost less (the log of
+/// TASK-5733fc48b9b5): a fix usually moves the key of the very verifiers a
+/// let-run would have recorded, so their recording is thrown away.
 ///
 /// `owner` names who declared the list, in the refusal for a name the
 /// configuration does not hold: a task for `done`, never anything for `verify`,
@@ -919,38 +947,52 @@ pub(crate) fn run_concurrently(
     keep_for: Option<&str>,
     ctx: verify::RunContext,
     jobs: usize,
-) -> Vec<Result<Option<verify::Outcome>>> {
+) -> Ran {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    // The lowest index known to have failed; nothing above it matters.
-    let failed_at = AtomicUsize::new(usize::MAX);
+    // The cheapest known first, by what each cost the last time it ran here;
+    // unknown after known, declared order for ties and unknowns.
+    let order = match verify::registry(&repo.worktree) {
+        Some(dir) if declared.len() > 1 => {
+            verify::cheapest_first(&verify::last_durations(&dir, declared))
+        }
+        _ => (0..declared.len()).collect(),
+    };
+
+    // The declared index of the first verifier to fail in time, `MAX` while
+    // none has.
+    let failed = AtomicUsize::new(usize::MAX);
     let next = AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<Result<Option<verify::Outcome>>>>> =
         declared.iter().map(|_| Mutex::new(None)).collect();
 
-    let work = || loop {
-        let i = next.fetch_add(1, Ordering::SeqCst);
-        let Some(name) = declared.get(i) else { break };
-        let result = if failed_at.load(Ordering::SeqCst) < i {
-            Ok(None)
-        } else if let Some(def) = cfg.verifier(name) {
-            let stop = || failed_at.load(Ordering::SeqCst) < i;
-            let keep = keep_for.and_then(|task| verify::kept_output(&repo.worktree, task, name));
-            verify::run_until(&repo.worktree, name, def, ctx, keep.as_deref(), &stop)
-        } else {
-            // Not the agent's code failing: the corpus references a verifier
-            // the configuration does not declare.
-            Err(CliError::new(
-                ExitCode::Environment,
-                format!("{owner} declares verifier '{name}', absent from config.yml"),
-            )
-            .with_hint(format!("ank config verifiers.{name}.run \"<command>\"")))
-        };
-        if !matches!(result, Ok(Some(ref o)) if o.ok) && !matches!(result, Ok(None)) {
-            failed_at.fetch_min(i, Ordering::SeqCst);
+    let work = || {
+        while let Some(&i) = order.get(next.fetch_add(1, Ordering::SeqCst)) {
+            let name = &declared[i];
+            let stop = || failed.load(Ordering::SeqCst) != usize::MAX;
+            let result = if stop() {
+                Ok(None)
+            } else if let Some(def) = cfg.verifier(name) {
+                let keep =
+                    keep_for.and_then(|task| verify::kept_output(&repo.worktree, task, name));
+                verify::run_until(&repo.worktree, name, def, ctx, keep.as_deref(), &stop)
+            } else {
+                // Not the agent's code failing: the corpus references a verifier
+                // the configuration does not declare.
+                Err(CliError::new(
+                    ExitCode::Environment,
+                    format!("{owner} declares verifier '{name}', absent from config.yml"),
+                )
+                .with_hint(format!("ank config verifiers.{name}.run \"<command>\"")))
+            };
+            if !matches!(result, Ok(Some(ref o)) if o.ok) && !matches!(result, Ok(None)) {
+                // Only the first to get here is the answer; a later failure was
+                // already too late to be it.
+                let _ = failed.compare_exchange(usize::MAX, i, Ordering::SeqCst, Ordering::SeqCst);
+            }
+            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         }
-        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
     };
 
     std::thread::scope(|scope| {
@@ -959,14 +1001,19 @@ pub(crate) fn run_concurrently(
         }
     });
 
-    slots
+    let first_failure = Some(failed.into_inner()).filter(|&i| i != usize::MAX);
+    let outcomes = slots
         .into_iter()
         .map(|slot| {
             slot.into_inner()
                 .unwrap_or_else(|e| e.into_inner())
                 .unwrap_or(Ok(None))
         })
-        .collect()
+        .collect();
+    Ran {
+        outcomes,
+        first_failure,
+    }
 }
 
 /// The full object id of the commit `dir` has checked out, or the refusal
