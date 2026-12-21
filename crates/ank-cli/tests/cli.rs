@@ -28935,19 +28935,222 @@ fn a_refusal_differing_only_by_the_elapsed_time_compares_equal() {
 }
 
 #[test]
-fn the_first_failure_in_declared_order_is_the_one_reported() {
-    // The second fails first in time; sequentially the first would have been
-    // reported, and that is the answer.
-    let verifiers =
-        "verifiers:\n  first:\n    run: \"sleep 1; exit 4\"\n  second:\n    run: \"exit 3\"\n";
+fn the_first_failure_in_time_is_the_one_reported() {
+    // The second fails first in time, while the first is still running: the
+    // second is the answer and the first, killed, has none (TASK-5733fc48b9b5;
+    // until then the first declared was reported, as a sequential run would).
+    let verifiers = "verifiers:\n  \
+         first:\n    run: \"touch first.started; sleep 5; exit 4\"\n  \
+         second:\n    run: \"while [ ! -e first.started ]; do sleep 0.05; done; exit 3\"\n";
     let r = jobs_fixture(Some(2), verifiers, &["first", "second"]);
     let out = r.ank("claude-code@ank", &["done"]);
     assert_eq!(code(&out), 5, "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("verifier 'second' failed (exit 3)"), "{err}");
+    assert!(!err.contains("exit 4"), "first ran to its end:\n{err}");
+    assert!(!err.contains("running: first"), "first was killed:\n{err}");
+}
+
+// ---------------------------------------------------------------------------
+// The cheapest verifier first, by the duration the registry recorded
+// (TASK-5733fc48b9b5)
+// ---------------------------------------------------------------------------
+
+/// The run registry of `r`, `<git-common-dir>/ank/runs/`.
+fn runs_dir(r: &Repo) -> PathBuf {
+    let common = r.git(&["rev-parse", "--git-common-dir"]);
+    let common = Path::new(&common);
+    if common.is_absolute() {
+        common.join("ank").join("runs")
+    } else {
+        r.0.join(common).join("ank").join("runs")
+    }
+}
+
+/// Every entry of the registry of `r`, as (file name, text), hidden temporary
+/// files left out.
+fn registry_entries(r: &Repo) -> Vec<(String, String)> {
+    let Ok(dir) = std::fs::read_dir(runs_dir(r)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = dir
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.'))
+        .map(|n| {
+            let text = std::fs::read_to_string(runs_dir(r).join(&n)).unwrap();
+            (n, text)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The entry of the registry whose verifier is `name`.
+fn entry_of(r: &Repo, name: &str) -> Option<(String, String)> {
+    registry_entries(r)
+        .into_iter()
+        .find(|(_, text)| text.contains(&format!("verifier: {name}@")))
+}
+
+#[test]
+fn every_recorded_run_carries_its_duration_and_an_entry_without_one_is_still_reused() {
+    let verifiers = "verifiers:\n  pause:\n    run: \"sleep 1\"\n  quick:\n    run: \"exit 0\"\n";
+    let r = jobs_fixture(Some(2), verifiers, &["pause", "quick"]);
+    let out = r.ank("claude-code@ank", &["verify"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+
+    let (_, pause) = entry_of(&r, "pause").expect("pause was recorded");
+    let line = pause
+        .lines()
+        .find_map(|l| l.strip_prefix("duration: "))
+        .unwrap_or_else(|| panic!("no duration recorded:\n{pause}"));
+    let secs: f64 = line.parse().unwrap_or_else(|_| panic!("{line}"));
+    assert!(secs >= 1.0, "pause slept a second, recorded {secs}");
+    let (_, quick) = entry_of(&r, "quick").expect("quick was recorded");
+    assert!(quick.contains("\nduration: "), "{quick}");
+
+    // An entry as a binary before durations wrote it: the same file less the
+    // line. It still reads, and done reuses it.
+    let (file, _) = entry_of(&r, "pause").unwrap();
+    let old: String = pause
+        .lines()
+        .filter(|l| !l.starts_with("duration: "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(runs_dir(&r).join(&file), old).unwrap();
+    let out = r.ank("claude-code@ank", &["done"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("verifier 'first' failed (exit 4)"),
+        stderr(&out).contains("running: pause ... reused"),
         "{}",
         stderr(&out)
     );
+}
+
+/// `slow` and `quick` as the criterion of TASK-5733fc48b9b5 states them: slow
+/// leaves a start marker, sleeps half a minute, leaves an end marker and
+/// passes; quick fails at once.
+const SLOW_THEN_QUICK: &str = "verifiers:\n  \
+     slow:\n    run: \"touch slow.start; sleep 30; touch slow.end\"\n    timeout: 2m\n  \
+     quick:\n    run: \"exit 1\"\n";
+
+/// A repository whose registry holds a run of `slow` and of `quick` in which
+/// slow took longer, recorded by `ank verify` under definitions of the same
+/// names, and whose configuration then declares [`SLOW_THEN_QUICK`] with
+/// `verifier_jobs: jobs`, and a claimed task declaring slow then quick.
+fn costed_fixture(jobs: u32) -> Repo {
+    let earlier = "verifiers:\n  slow:\n    run: \"sleep 1\"\n  quick:\n    run: \"exit 0\"\n";
+    let r = jobs_fixture(Some(2), earlier, &["slow", "quick"]);
+    let out = r.ank("claude-code@ank", &["verify"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    for name in ["slow", "quick"] {
+        let (_, text) = entry_of(&r, name).unwrap_or_else(|| panic!("{name} was not recorded"));
+        assert!(text.contains("\nduration: "), "{text}");
+    }
+    r.set_config(&format!(
+        "schema: 1\nclaim_ttl_max: 2h\ndefault_branch: main\nverifier_jobs: {jobs}\n{SLOW_THEN_QUICK}"
+    ));
+    r
+}
+
+#[test]
+fn with_one_job_the_verifier_that_cost_least_last_time_starts_first_and_stops_the_rest() {
+    let r = costed_fixture(1);
+    let out = bounded_done(&r, "slow then quick (verifier_jobs 1)");
+    assert_eq!(code(&out), 5, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("verifier 'quick' failed (exit 1)"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        !r.0.join("slow.start").exists(),
+        "slow was started although quick, cheaper last time, had already failed"
+    );
+}
+
+#[test]
+fn with_two_jobs_the_first_failure_kills_the_verifier_still_running() {
+    let r = costed_fixture(2);
+    let out = bounded_done(&r, "slow then quick (verifier_jobs 2)");
+    assert_eq!(code(&out), 5, "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("verifier 'quick' failed (exit 1)"), "{err}");
+    assert!(!r.0.join("slow.end").exists(), "slow ran to its end marker");
+    // Killed, it has no answer: nothing of it reaches the registry under the
+    // definition that ran, where the earlier run is under another.
+    let recorded = registry_entries(&r)
+        .into_iter()
+        .filter(|(_, t)| t.contains("verifier: slow@"))
+        .count();
+    assert_eq!(recorded, 1, "only the earlier run of slow is recorded");
+    // Nothing slow started is left: had its sleep survived, the end marker
+    // would appear once the half minute it sleeps is over.
+    if let Ok(started) = std::fs::metadata(r.0.join("slow.start")).and_then(|m| m.modified()) {
+        let over = started + std::time::Duration::from_secs(32);
+        if let Ok(wait) = over.duration_since(std::time::SystemTime::now()) {
+            std::thread::sleep(wait);
+        }
+        assert!(
+            !r.0.join("slow.end").exists(),
+            "a process slow started outlived done and wrote its end marker"
+        );
+    }
+}
+
+#[test]
+fn verify_starts_the_cheapest_first_and_stops_at_its_failure_as_done_does() {
+    let r = costed_fixture(1);
+    let out = bounded_output(
+        r.ank_invocation("claude-code@ank", &["verify"], &r.0),
+        "verify, slow then quick (verifier_jobs 1)",
+        &r.0,
+        DONE_BOUND,
+    )
+    .unwrap_or_else(|cut| panic!("{}", cut.said));
+    assert_eq!(code(&out), 5, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("verifier 'quick' failed (exit 1)"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!r.0.join("slow.start").exists(), "slow was started");
+}
+
+#[test]
+fn with_no_cost_recorded_verifiers_start_in_declared_order() {
+    let verifiers = "verifiers:\n  \
+         first:\n    run: \"sleep 1; echo first >> order\"\n  \
+         second:\n    run: \"echo second >> order\"\n";
+    let r = jobs_fixture(Some(1), verifiers, &["first", "second"]);
+    let out = r.ank("claude-code@ank", &["done"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let order = std::fs::read_to_string(r.0.join("order")).unwrap();
+    assert_eq!(order, "first\nsecond\n");
+}
+
+#[test]
+fn proof_entries_keep_declared_order_when_the_cheapest_ran_first() {
+    let earlier = "verifiers:\n  \
+         slow:\n    run: \"sleep 1\"\n  \
+         fast:\n    run: \"exit 0\"\n";
+    let r = jobs_fixture(Some(2), earlier, &["slow", "fast"]);
+    let out = r.ank("claude-code@ank", &["verify"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    r.set_config(
+        "schema: 1\nclaim_ttl_max: 2h\ndefault_branch: main\nverifier_jobs: 1\nverifiers:\n  \
+         slow:\n    run: \"sleep 1; echo slow >> order\"\n  \
+         fast:\n    run: \"echo fast >> order\"\n",
+    );
+    let out = r.ank("claude-code@ank", &["done"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let order = std::fs::read_to_string(r.0.join("order")).unwrap();
+    assert_eq!(order, "fast\nslow\n", "the cheaper one did not run first");
+    let block = proof_block(&r);
+    let slow = block.find("verifier: slow@").expect(&block);
+    let fast = block.find("verifier: fast@").expect(&block);
+    assert!(slow < fast, "declared order lost:\n{block}");
 }
 
 #[test]
