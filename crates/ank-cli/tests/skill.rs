@@ -293,6 +293,17 @@ fn help_order() -> Vec<String> {
 /// in the commit of TASK-f248037e8bab that ships it.
 const NOT_YET_DISPATCHED: [&str; 0] = [];
 
+/// A verb the binary no longer answers to and the ratified §4 still lists: it
+/// left ahead of the document dropping it, because dropping it is a proposed
+/// successor that only a signed `accept` makes binding.
+///
+/// `tui` left with the terminal reader (ADR-b472abab1abd, TASK-e2bc8b2b2c03).
+/// SPEC-734add150ae2 drops its line and waits for ratification; until then
+/// SPEC-49a0cb7a7bea is the document this suite reads, and it lists `tui`.
+/// `a_retired_verb_is_still_listed_by_the_ratified_section_4` fails once the
+/// ratified block stops listing it, which is the moment to remove the entry.
+const RETIRED_FROM_SECTION_4: [&str; 1] = ["tui"];
+
 /// A verb the binary answers to and §4 never mentions. `attest`, `init` and
 /// `help` were exactly that until TASK-5c868c20472f, and a reader comparing the
 /// two documents could not tell which one was wrong.
@@ -316,8 +327,16 @@ fn every_dispatched_verb_is_listed_in_section_4() {
 fn every_verb_section_4_lists_ships_or_is_declared_unimplemented() {
     let dispatched = help_order();
     for verb in section_4_order() {
-        let exempt = NOT_YET_DISPATCHED.contains(&verb.as_str());
         let ships = dispatched.contains(&verb);
+        if RETIRED_FROM_SECTION_4.contains(&verb.as_str()) {
+            assert!(
+                !ships,
+                "`ank {verb}` is declared retired and the binary dispatches it: \
+                 remove it from RETIRED_FROM_SECTION_4 or from the binary"
+            );
+            continue;
+        }
+        let exempt = NOT_YET_DISPATCHED.contains(&verb.as_str());
         assert!(
             ships || exempt,
             "§4 lists `ank {verb}`, the binary does not dispatch it, and it is \
@@ -328,6 +347,21 @@ fn every_verb_section_4_lists_ships_or_is_declared_unimplemented() {
             !(ships && exempt),
             "`ank {verb}` ships and is still declared unimplemented: remove it \
              from NOT_YET_DISPATCHED, in the commit that implemented it"
+        );
+    }
+}
+
+/// The reverse guard of [`RETIRED_FROM_SECTION_4`]: an entry the ratified §4
+/// no longer lists is an exemption exempting nothing, and it goes in the change
+/// that follows the ratification.
+#[test]
+fn a_retired_verb_is_still_listed_by_the_ratified_section_4() {
+    let spec = section_4_order();
+    for verb in RETIRED_FROM_SECTION_4 {
+        assert!(
+            spec.iter().any(|v| v == verb),
+            "§4 no longer lists `ank {verb}`: its successor is ratified, so \
+             remove it from RETIRED_FROM_SECTION_4"
         );
     }
 }
