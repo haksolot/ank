@@ -777,12 +777,23 @@ static VERSION: OnceLock<Mutex<Option<(u32, u32)>>> = OnceLock::new();
 /// reader makes — `status` alone reached it three times, each spawning a
 /// process to be told the same number, which costs about 25ms apiece on a
 /// Windows runner against 2-3ms on Linux.
-pub fn version() -> Result<(u32, u32)> {
+///
+/// Across invocations too (ADR-f51124ed593d): [`kept::version`] answers from
+/// `<git dir>/ank/git-cache` while the git `PATH` resolves to is the file it
+/// was asked of, so `cwd` names the repository whose cache is read.
+pub fn version(cwd: &Path) -> Result<(u32, u32)> {
     let memo = VERSION.get_or_init(|| Mutex::new(None));
     if let Ok(seen) = memo.lock() {
         if let Some(hit) = *seen {
             return Ok(hit);
         }
+    }
+    let kept = kept::Cache::at(cwd);
+    if let Some(hit) = kept.as_ref().and_then(kept::Cache::version) {
+        if let Ok(mut seen) = memo.lock() {
+            *seen = Some(hit);
+        }
+        return Ok(hit);
     }
     let out = Command::new("git").arg("--version").output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -799,6 +810,9 @@ pub fn version() -> Result<(u32, u32)> {
         )
         .with_hint(INSTALL_URL)
     })?;
+    if let Some(kept) = kept {
+        kept.keep_version(found);
+    }
     if let Ok(mut seen) = memo.lock() {
         *seen = Some(found);
     }
@@ -864,7 +878,7 @@ pub fn toplevel(cwd: &Path) -> Result<PathBuf> {
 /// what SSH signing needs, so a gate that only resolved the toplevel would let
 /// an old git through to `accept`.
 pub fn ensure_usable(cwd: &Path) -> Result<PathBuf> {
-    check_version(version()?)?;
+    check_version(version(cwd)?)?;
     toplevel(cwd)
 }
 
@@ -993,6 +1007,13 @@ fn dirs(cwd: &Path) -> Result<Option<Dirs>> {
             return Ok(Some(hit.clone()));
         }
     }
+    let kept = kept::Cache::at(cwd);
+    if let Some(hit) = kept.as_ref().and_then(kept::Cache::dirs) {
+        if let Ok(mut seen) = memo.lock() {
+            seen.insert(cwd.to_path_buf(), hit.clone());
+        }
+        return Ok(Some(hit));
+    }
     let out = output(
         cwd,
         &[
@@ -1013,10 +1034,363 @@ fn dirs(cwd: &Path) -> Result<Option<Dirs>> {
         common: PathBuf::from(common),
         top: lines.next().map(PathBuf::from),
     };
+    if let Some(kept) = kept {
+        kept.keep_dirs(&answer);
+    }
     if let Ok(mut seen) = memo.lock() {
         seen.insert(cwd.to_path_buf(), answer.clone());
     }
     Ok(Some(answer))
+}
+
+/// Git's two stable answers, kept across invocations (ADR-f51124ed593d,
+/// TASK-032a158c2010): the version of the git binary and the repository's
+/// directories, which every read verb asked git for on every invocation, two
+/// processes whose answers only change when the binary or the layout does.
+///
+/// **Where it lives**: `<git dir>/ank/git-cache`, beside `ank/identity`, in the
+/// git directory of the worktree, found by the same walk up from the working
+/// directory that builds the key. Per repository, so the first verb in each
+/// pays `git --version` once; no variable moves it, and a test repository
+/// holds its own.
+///
+/// **What keys it.** The version, on the file `PATH` resolves `git` to: its
+/// path, inode, size and mtime. The directories, on the canonical working
+/// directory, the `.git` found walking up from it and its stat, the `config`
+/// and `commondir` beside a `.git` directory, and for a worktree's `.git` file
+/// its text and the `gitdir`, `commondir` and `config.worktree` files of the
+/// administrative directory it names, with the common `config`. An answer is
+/// kept only when git's git directory is the one the walk found, so a layout
+/// the walk misreads is asked every time rather than answered wrongly.
+///
+/// **Never while git is told where to look**: with any of
+/// [`ank_contract::env::GIT_LOCATION`] set it is neither read nor written.
+///
+/// **Never an error.** A file that cannot be read, or reads as anything but
+/// what this writes, is ignored and rewritten; one that cannot be written is
+/// left as it is. Either way git is asked, as it was before the cache.
+mod kept {
+    use super::Dirs;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const FILE: &str = "git-cache";
+    const HEADER: &str = "ank git cache 1";
+    /// Separates the fields of a key; a path carrying it is never kept.
+    const UNIT: char = '\u{1f}';
+    /// The directories asked from this many working directories are kept per
+    /// file, the most recent last.
+    const DIRS_KEPT: usize = 32;
+
+    pub(super) struct Cache {
+        /// `<git dir>/ank/git-cache`.
+        file: PathBuf,
+        /// The directories' key, its first field the working directory.
+        dirs_key: String,
+        /// The git directory git must answer for the answer to be kept.
+        git_dir: PathBuf,
+    }
+
+    fn allowed() -> bool {
+        ank_contract::env::GIT_LOCATION
+            .iter()
+            .all(|v| std::env::var_os(v).is_none())
+    }
+
+    /// A path as a key field, or `None` when it could be mistaken for the
+    /// separators.
+    fn field(p: &Path) -> Option<String> {
+        let s = p.to_str()?;
+        (!s.contains(['\t', '\n', '\r', UNIT])).then(|| s.to_string())
+    }
+
+    /// What says a file was replaced or changed: inode, size and mtime where
+    /// there are inodes; size, mtime and creation time on Windows. `-` for a
+    /// file that is not there, which is a state too.
+    fn stamp(p: &Path) -> String {
+        let Ok(m) = fs::metadata(p) else {
+            return "-".to_string();
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            format!(
+                "{}:{}:{}:{}.{}",
+                m.dev(),
+                m.ino(),
+                m.size(),
+                m.mtime(),
+                m.mtime_nsec()
+            )
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            format!(
+                "{}:{}:{}",
+                m.file_size(),
+                m.last_write_time(),
+                m.creation_time()
+            )
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}:{t}", m.len())
+        }
+    }
+
+    /// Which directory a `.git` directory is, and not when it last changed:
+    /// git touches its mtime at every commit, which is no change of layout.
+    /// Replaced, it is another inode; on Windows, another creation time, and
+    /// its `config` is in the key beside it.
+    fn identity(m: &fs::Metadata) -> String {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            format!("{}:{}", m.dev(), m.ino())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            m.creation_time().to_string()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = m;
+            String::new()
+        }
+    }
+
+    /// A small file's text in a key, `-` when absent.
+    fn content(p: &Path) -> Option<String> {
+        match fs::read_to_string(p) {
+            Ok(t) if t.len() <= 4096 => {
+                let t = t.trim();
+                (!t.contains(['\t', '\n', '\r', UNIT])).then(|| t.to_string())
+            }
+            Ok(_) => None,
+            Err(_) => Some("-".to_string()),
+        }
+    }
+
+    impl Cache {
+        /// The cache of the repository around `cwd`, or `None` when it must not
+        /// be used: a git location variable set, no `.git` above `cwd`, or a
+        /// path the key cannot carry.
+        pub(super) fn at(cwd: &Path) -> Option<Cache> {
+            if !allowed() {
+                return None;
+            }
+            let cwd = fs::canonicalize(cwd).ok()?;
+            let dotgit = cwd
+                .ancestors()
+                .map(|d| d.join(".git"))
+                .find(|p| fs::symlink_metadata(p).is_ok())?;
+            let meta = fs::metadata(&dotgit).ok()?;
+            let mut key = vec![field(&cwd)?, field(&dotgit)?];
+            let admin = if meta.is_dir() {
+                key.push("d".to_string());
+                key.push(identity(&meta));
+                key.push(stamp(&dotgit.join("config")));
+                key.push(stamp(&dotgit.join("commondir")));
+                dotgit.clone()
+            } else {
+                let text = content(&dotgit)?;
+                let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+                let admin = if named.is_absolute() {
+                    named
+                } else {
+                    dotgit.parent()?.join(named)
+                };
+                let commondir = content(&admin.join("commondir"))?;
+                let common = if commondir == "-" {
+                    admin.clone()
+                } else {
+                    admin.join(&commondir)
+                };
+                key.push("f".to_string());
+                key.push(stamp(&dotgit));
+                key.push(text);
+                key.push(stamp(&admin.join("gitdir")));
+                key.push(stamp(&admin.join("commondir")));
+                key.push(commondir);
+                key.push(stamp(&admin.join("config.worktree")));
+                key.push(stamp(&common.join("config")));
+                admin
+            };
+            Some(Cache {
+                file: admin.join("ank").join(FILE),
+                dirs_key: key.join(&UNIT.to_string()),
+                git_dir: admin,
+            })
+        }
+
+        /// The lines this file holds, the header excluded; none for a file that
+        /// is absent, unreadable or not one this wrote.
+        fn lines(&self) -> Vec<String> {
+            let Ok(text) = fs::read_to_string(&self.file) else {
+                return Vec::new();
+            };
+            let mut lines = text.lines();
+            if lines.next() != Some(HEADER) {
+                return Vec::new();
+            }
+            lines.map(str::to_string).collect()
+        }
+
+        pub(super) fn version(&self) -> Option<(u32, u32)> {
+            let key = version_key()?;
+            self.lines().iter().find_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                match f.as_slice() {
+                    ["version", k, v] if *k == key => {
+                        let (major, minor) = v.split_once('.')?;
+                        Some((major.parse().ok()?, minor.parse().ok()?))
+                    }
+                    _ => None,
+                }
+            })
+        }
+
+        pub(super) fn dirs(&self) -> Option<Dirs> {
+            self.lines().iter().find_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                match f.as_slice() {
+                    ["dirs", k, git, common, top] if *k == self.dirs_key => {
+                        let (git, common) = (PathBuf::from(git), PathBuf::from(common));
+                        if !git.is_absolute() || !common.is_absolute() {
+                            return None;
+                        }
+                        Some(Dirs {
+                            git,
+                            common,
+                            top: (!top.is_empty()).then(|| PathBuf::from(top)),
+                        })
+                    }
+                    _ => None,
+                }
+            })
+        }
+
+        pub(super) fn keep_version(&self, found: (u32, u32)) {
+            let Some(key) = version_key() else {
+                return;
+            };
+            let mut lines: Vec<String> = self
+                .lines()
+                .into_iter()
+                .filter(|l| l.starts_with("dirs\t"))
+                .collect();
+            lines.insert(0, format!("version\t{key}\t{}.{}", found.0, found.1));
+            self.write(&lines);
+        }
+
+        pub(super) fn keep_dirs(&self, answer: &Dirs) {
+            // Only an answer about the git directory the walk found: anything
+            // else is a layout this key does not describe.
+            let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if !same(&answer.git, &self.git_dir) {
+                return;
+            }
+            let (Some(git), Some(common)) = (field(&answer.git), field(&answer.common)) else {
+                return;
+            };
+            let top = match &answer.top {
+                Some(t) => match field(t) {
+                    Some(t) => t,
+                    None => return,
+                },
+                None => String::new(),
+            };
+            let cwd = self.dirs_key.split(UNIT).next().unwrap_or_default();
+            let mut version = Vec::new();
+            let mut dirs = Vec::new();
+            for l in self.lines() {
+                if l.starts_with("version\t") {
+                    version.push(l);
+                } else if let Some(rest) = l.strip_prefix("dirs\t") {
+                    if rest.split(UNIT).next() != Some(cwd) {
+                        dirs.push(l);
+                    }
+                }
+            }
+            dirs.push(format!("dirs\t{}\t{git}\t{common}\t{top}", self.dirs_key));
+            let skip = dirs.len().saturating_sub(DIRS_KEPT);
+            version.extend(dirs.into_iter().skip(skip));
+            self.write(&version);
+        }
+
+        /// The whole file, through a file of this process renamed into place,
+        /// so a reader never meets half of it. A failure leaves the file as
+        /// it was and says nothing: the next verb asks git again.
+        fn write(&self, lines: &[String]) {
+            let Some(dir) = self.file.parent() else {
+                return;
+            };
+            if fs::create_dir_all(dir).is_err() {
+                return;
+            }
+            let mut body = format!("{HEADER}\n");
+            for l in lines {
+                body.push_str(l);
+                body.push('\n');
+            }
+            let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+            if fs::write(&tmp, body).is_err() || fs::rename(&tmp, &self.file).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    /// The file `Command::new("git")` runs, as std resolves it, or `None`
+    /// when that cannot be told without asking: no `PATH`, or a relative
+    /// directory searched before git is found.
+    fn git_binary() -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            // std looks beside the running executable before PATH.
+            let beside = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("git.exe")));
+            if let Some(b) = beside.filter(|b| b.is_file()) {
+                return Some(b);
+            }
+        }
+        let path = std::env::var_os(ank_contract::env::PATH)?;
+        for dir in std::env::split_paths(&path) {
+            if !dir.is_absolute() {
+                return None;
+            }
+            let cand = dir.join(if cfg!(windows) { "git.exe" } else { "git" });
+            let Ok(m) = fs::metadata(&cand) else {
+                continue;
+            };
+            #[cfg(unix)]
+            let runnable = {
+                use std::os::unix::fs::PermissionsExt;
+                m.is_file() && m.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let runnable = m.is_file();
+            if runnable {
+                return Some(cand);
+            }
+        }
+        None
+    }
+
+    fn version_key() -> Option<String> {
+        let bin = git_binary()?;
+        Some(format!("{}{UNIT}{}", field(&bin)?, stamp(&bin)))
+    }
 }
 
 /// Whether the resolved corpus and the working directory sit in two different

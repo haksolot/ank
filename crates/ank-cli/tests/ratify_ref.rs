@@ -803,6 +803,10 @@ fn check_reads_every_ref_in_one_listing_and_one_batch_and_caches_verdicts() {
     // Warm: the first `check` adds the refspec and fetches, and judges `A`.
     let first = run("ratify-ref-trace-0");
     assert_eq!(verified(&first), 1, "{first:#?}");
+    // The refspec it added rewrote `.git/config`, which keys the directories
+    // kept in `<git dir>/ank/git-cache` (TASK-032a158c2010): one more run
+    // asks them again, and the one after is the steady state compared below.
+    run("ratify-ref-trace-0b");
     let one = run("ratify-ref-trace-1");
     assert_eq!(
         verified(&one),
