@@ -46,6 +46,20 @@ pub const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 pub const HOME: &str = "HOME";
 pub const PATH: &str = "PATH";
 pub const PATHEXT: &str = "PATHEXT";
+pub const GIT_DIR: &str = "GIT_DIR";
+pub const GIT_WORK_TREE: &str = "GIT_WORK_TREE";
+pub const GIT_COMMON_DIR: &str = "GIT_COMMON_DIR";
+pub const GIT_CEILING_DIRECTORIES: &str = "GIT_CEILING_DIRECTORIES";
+
+/// The variables that move where git finds a repository: while any of them is
+/// set, the cache of git's version and directories is neither read nor
+/// written (ADR-f51124ed593d), and git is asked exactly as without one.
+pub const GIT_LOCATION: [&str; 4] = [
+    GIT_DIR,
+    GIT_WORK_TREE,
+    GIT_COMMON_DIR,
+    GIT_CEILING_DIRECTORIES,
+];
 pub const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 pub const HC_TERMINAL_ID: &str = "HC_TERMINAL_ID";
 pub const ANK_GUARD_CORPUS: &str = "ANK_GUARD_CORPUS";
@@ -279,10 +293,48 @@ pub const VARIABLES: &[Variable] = &[
     },
     Variable {
         name: PATH,
-        read_by: "`ank done`, `ank skills --install`, `ank update`",
+        read_by: "`ank done`, `ank skills --install`, `ank update`, and every verb that asks git",
         changes: "where `sh` and `git`, `npx`, and `brew`, `scoop`, `powershell`, `pwsh` and \
                   `curl` are looked for; a program found on none of its directories is refused \
-                  by name",
+                  by name. The `git` it resolves to, by inode, size and mtime, keys the version \
+                  kept in `<git dir>/ank/git-cache`; a relative directory before it, or no \
+                  `PATH`, and the version is asked every time",
+        interface: true,
+    },
+    Variable {
+        name: GIT_DIR,
+        read_by: "every verb that asks git",
+        changes: "set, even empty, git is told the repository's git directory and ank keeps no cache of git's version \
+                  and directories: `<git dir>/ank/git-cache` is neither read nor written, and \
+                  both are asked of git on every invocation; unset, they are kept there per \
+                  repository and asked again when the git on `PATH` or the `.git` layout changes",
+        interface: true,
+    },
+    Variable {
+        name: GIT_WORK_TREE,
+        read_by: "every verb that asks git",
+        changes: "set, even empty, git is told the work tree and ank keeps no cache of git's version \
+                  and directories: `<git dir>/ank/git-cache` is neither read nor written, and \
+                  both are asked of git on every invocation; unset, they are kept there per \
+                  repository and asked again when the git on `PATH` or the `.git` layout changes",
+        interface: true,
+    },
+    Variable {
+        name: GIT_COMMON_DIR,
+        read_by: "every verb that asks git",
+        changes: "set, even empty, git is told the common git directory and ank keeps no cache of git's version \
+                  and directories: `<git dir>/ank/git-cache` is neither read nor written, and \
+                  both are asked of git on every invocation; unset, they are kept there per \
+                  repository and asked again when the git on `PATH` or the `.git` layout changes",
+        interface: true,
+    },
+    Variable {
+        name: GIT_CEILING_DIRECTORIES,
+        read_by: "every verb that asks git",
+        changes: "set, even empty, git is told where git stops looking for a repository and ank keeps no cache of git's version \
+                  and directories: `<git dir>/ank/git-cache` is neither read nor written, and \
+                  both are asked of git on every invocation; unset, they are kept there per \
+                  repository and asked again when the git on `PATH` or the `.git` layout changes",
         interface: true,
     },
     Variable {

@@ -39,6 +39,7 @@ mod done_lock;
 mod done_out_of_scope;
 mod done_output;
 mod done_stdin_pipe;
+mod git_cache;
 mod guard_config;
 mod guide;
 mod help_new;

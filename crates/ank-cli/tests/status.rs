@@ -490,11 +490,31 @@ impl Corpus {
             .filter_map(|l| l.split_once(MARK))
             .map(|(_, argv)| argv.trim().to_string())
             .collect();
-        assert!(
-            !started.is_empty(),
-            "git wrote no trace to {}: the measurement did not happen",
-            log.display()
-        );
+        if started.is_empty() {
+            // A warm verb may start no git at all: the version and the
+            // directories are kept in `<git dir>/ank/git-cache`
+            // (TASK-032a158c2010), and `graph --json` asks nothing else. That
+            // the trace can see anything is then shown by the same invocation
+            // with the cache off, which asks both.
+            let _ = spawn(ANK)
+                .args(args)
+                .current_dir(tree)
+                .env("ANK_AGENT", agent)
+                .env("GIT_TRACE", &log)
+                .env(
+                    "GIT_CEILING_DIRECTORIES",
+                    scratch::root().join("no-ceiling"),
+                )
+                .output()
+                .expect("the binary under test must run");
+            let probe = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_file(&log);
+            assert!(
+                probe.lines().any(|l| l.contains(MARK)),
+                "git wrote no trace to {}: the measurement did not happen",
+                log.display()
+            );
+        }
         (started, String::from_utf8_lossy(&out.stdout).to_string())
     }
 
@@ -756,15 +776,19 @@ fn status_asks_git_no_question_twice_and_reads_the_plane_in_one_batch() {
     let (started, _) = many.git_processes(&["status", "--json"]);
     let count = |p: &dyn Fn(&str) -> bool| started.iter().filter(|a| p(a)).count();
 
+    // Warm, neither is asked at all: both are kept in `<git dir>/ank/git-cache`
+    // (TASK-032a158c2010). That each is asked once and not once per caller,
+    // with the cache off, is counted on every read verb by
+    // `git_cache::every_read_verb_warm_asks_git_neither_its_version_nor_its_directories`.
     assert_eq!(
         count(&|a| a == "version"),
-        1,
-        "the version is asked once: {started:#?}"
+        0,
+        "the version is kept: {started:#?}"
     );
     assert_eq!(
         count(&|a| a.starts_with("rev-parse --path-format=absolute")),
-        1,
-        "where the repository is, is asked once: {started:#?}"
+        0,
+        "where the repository is, is kept: {started:#?}"
     );
     assert_eq!(
         count(&|a| a.starts_with("for-each-ref") && a.contains("refs/ank/")),
@@ -1817,7 +1841,9 @@ fn check_judges_the_archive_against_head_in_the_processes_it_already_starts() {
         0,
         "whether HEAD resolves is the batch's answer: {started:#?}"
     );
-    assert_eq!(started.len(), 16, "check: the git processes {started:#?}");
+    // 14 warm: the version and the directories are kept in
+    // `<git dir>/ank/git-cache` (TASK-032a158c2010).
+    assert_eq!(started.len(), 14, "check: the git processes {started:#?}");
 }
 
 /// An archived file altered and another deleted in the work tree are judged as

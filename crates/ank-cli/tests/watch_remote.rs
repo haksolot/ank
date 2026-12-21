@@ -260,9 +260,10 @@ impl Layout {
 }
 
 /// The warming's own processes, the same in every layout: `ank find` asking
-/// git what it always asks.
-const WARM: [&str; 4] = [
-    "--version",
+/// git what it always asks. Not the version, which an earlier verb in this
+/// checkout left in `<git dir>/ank/git-cache` (TASK-032a158c2010); still the
+/// directories, whose key the `config` the setup rewrote has moved since.
+const WARM: [&str; 3] = [
     "rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel",
     "for-each-ref --format=%(refname)%09%(objectname) refs/ank/",
     "rev-list --max-parents=0 --reverse HEAD",

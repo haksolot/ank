@@ -26755,6 +26755,9 @@ fn weighing_the_corpus_costs_check_no_git_process() {
     }
     let r = weighed_fixture();
     r.set_config(&weighted_config(1000, 1_000_000));
+    // Warm first: a cold run also asks git its version and directories, which
+    // the next one takes from `<git dir>/ank/git-cache` (TASK-032a158c2010).
+    starts(&r, "warm");
     let under = starts(&r, "under");
     r.set_config(&weighted_config(1, 1));
     let over = starts(&r, "over");
@@ -30858,7 +30861,9 @@ fn find_json_starts_as_many_git_processes_as_before_the_revision() {
             starts(&["find", "--json"], "plain"),
             starts(&["find", "--json", "--peers"], "peers")
         ),
-        (4, 8),
+        // Two fewer than ddc88345's (4, 8): warm, the version and the
+        // directories come from `<git dir>/ank/git-cache` (TASK-032a158c2010).
+        (2, 6),
         "find --json, without and with --peers, starts this many git processes"
     );
 }
