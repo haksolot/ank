@@ -3720,6 +3720,110 @@ fn related_of(
     Ok(out)
 }
 
+/// The entries LOGS IN THIS SCOPE prints as cards; every one past them is one
+/// line, so an entry ranked sixth is still seen by its title.
+const SCOPED_CARDS: usize = 5;
+
+/// The heading of the section, which is also how a reader finds it.
+const SCOPED_HEADING: &str = "LOGS IN THIS SCOPE";
+
+/// A log entry of another task whose scope meets the task in hand, listed apart
+/// and never ranked (TASK-ace613a2e9e9).
+struct ScopedLog {
+    log: ank_core::Log,
+    /// The status of the task the entry is about.
+    status: String,
+    /// The narrowest entry of the task in hand that meets the entry's scope.
+    meets: String,
+    /// How many tasks, live and archived, that entry meets: fewest first.
+    narrowness: usize,
+}
+
+/// The log entries of other tasks whose scope meets `task`'s, by the rule
+/// context applies to an ADR's scope ([`claim::scopes_intersect`]).
+///
+/// **A filter and never a link**: the section follows nothing anybody wrote
+/// between two entities, so ADR-62243a3a8ab5's rule on links is untouched; it
+/// selects by the scopes people wrote. Read from `wide`, an index opened with
+/// the archive whatever `--all` says, because `ank done` archives a task's
+/// entries at the close and the findings of every finished task sit there.
+///
+/// Left out: the task's own entries, which `ank log <id>` serves, the machinery
+/// (the creation record among it), and the done record with its proof. A
+/// release keeps its place: its reason is somebody's words.
+///
+/// Ordered by how narrow the meeting is, then most recent first, then by
+/// identifier: a file meets few tasks and a directory glob many, and without
+/// the first key a scope naming `tests/**` would fill the cards with whatever
+/// was logged last anywhere under it.
+fn scoped_logs_of(task: &Task, wide: &Index) -> Result<Vec<ScopedLog>> {
+    let tasks = wide.by_kind(EntityKind::Task)?;
+    let by_id: HashMap<String, &Row> = tasks.iter().map(|r| (r.id.to_string(), r)).collect();
+    let mut narrowness: Vec<(&String, usize)> = Vec::new();
+    for entry in &task.scope {
+        let one = std::slice::from_ref(entry);
+        let mut n = 0usize;
+        for row in &tasks {
+            if claim::scopes_intersect(one, &row.scope)? {
+                n += 1;
+            }
+        }
+        narrowness.push((entry, n));
+    }
+    // Every entry of a task carries that task's scope, so a scope is decided
+    // once however many entries share it.
+    let mut decided: HashMap<Vec<String>, Option<(usize, String)>> = HashMap::new();
+    let mut out = Vec::new();
+    for log in wide.log_entries()? {
+        if log.about == task.id
+            || log.records.is_some()
+            || crate::done::is_done_record(&log.message())
+        {
+            continue;
+        }
+        let Some(about) = by_id.get(&log.about.to_string()) else {
+            continue;
+        };
+        let scope = if log.scope.is_empty() {
+            about.scope.clone()
+        } else {
+            log.scope.clone()
+        };
+        let meeting = match decided.get(&scope) {
+            Some(m) => m.clone(),
+            None => {
+                let mut best: Option<(usize, String)> = None;
+                for (entry, n) in &narrowness {
+                    if best.as_ref().is_some_and(|(b, _)| b <= n) {
+                        continue;
+                    }
+                    if claim::scopes_intersect(std::slice::from_ref(*entry), &scope)? {
+                        best = Some((*n, (*entry).clone()));
+                    }
+                }
+                decided.insert(scope, best.clone());
+                best
+            }
+        };
+        let Some((narrowness, meets)) = meeting else {
+            continue;
+        };
+        out.push(ScopedLog {
+            status: about.status.clone(),
+            log,
+            meets,
+            narrowness,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.narrowness
+            .cmp(&b.narrowness)
+            .then_with(|| b.log.created.cmp(&a.log.created))
+            .then_with(|| a.log.id.to_string().cmp(&b.log.id.to_string()))
+    });
+    Ok(out)
+}
+
 /// `ank recall <query>...`: ranks what the corpus holds for a question put in
 /// words, and binds nothing (ADR-62243a3a8ab5).
 ///
@@ -3751,15 +3855,20 @@ pub fn recall(
         })?,
         None => RECALL_LIMIT,
     };
+    let mut in_hand: Option<Task> = None;
     let texts: Vec<String> = match task {
         Some(raw) => {
             let id = store.resolve_with_archive(raw.trim())?;
             match store.load_with_archive(&id)?.entity {
-                Entity::Task(t) => vec![without_identifiers(&format!(
-                    "{} {}",
-                    t.title,
-                    t.done_criteria.unwrap_or_default()
-                ))],
+                Entity::Task(t) => {
+                    let text = without_identifiers(&format!(
+                        "{} {}",
+                        t.title,
+                        t.done_criteria.clone().unwrap_or_default()
+                    ));
+                    in_hand = Some(t);
+                    vec![text]
+                }
                 _ => {
                     return Err(CliError::new(
                         ExitCode::NotFound,
@@ -3903,6 +4012,17 @@ pub fn recall(
     excluded.extend(apart.iter().map(|r| r.id.to_string()));
     let related = related_of(&fused[..shown], &excluded, &indexes)?;
 
+    // **The logs of other tasks in this task's scope**, listed apart and never
+    // ranked, archive included without --all (TASK-ace613a2e9e9).
+    let scoped: Option<Vec<ScopedLog>> = match &in_hand {
+        Some(t) => Some(if inv.has("--all") {
+            scoped_logs_of(t, &index)?
+        } else {
+            scoped_logs_of(t, &Index::open_with_archive(&repo.ank)?)?
+        }),
+        None => None,
+    };
+
     if inv.json() {
         let rows: Vec<String> = fused[..shown]
             .iter()
@@ -3993,8 +4113,27 @@ pub fn recall(
                         )
                         .finish()
                 }),
-            )
-            .finish();
+            );
+        let doc = match &scoped {
+            Some(scoped) => doc.array(
+                "scoped_logs",
+                scoped.iter().enumerate().map(|(i, s)| {
+                    Obj::new()
+                        .str("id", &s.log.id.to_string())
+                        .str("about", &s.log.about.to_string())
+                        .str("status", &s.status)
+                        .str("title", &s.log.title)
+                        .str("excerpt", &excerpt_at(&s.log.message(), 0))
+                        .str("meets", &s.meets)
+                        .num("narrowness", s.narrowness)
+                        .bool("card", i < SCOPED_CARDS)
+                        .bool("binding", false)
+                        .finish()
+                }),
+            ),
+            None => doc,
+        }
+        .finish();
         let _ = writeln!(out, "{doc}");
         return Ok(ExitCode::Ok);
     }
@@ -4101,6 +4240,44 @@ pub fn recall(
                 related.len() - listed
             ));
         }
+    }
+    if let Some(scoped) = scoped.as_deref().filter(|s| !s.is_empty()) {
+        // **The opening and the count are never cut**: the binary cannot tell
+        // which entry matters most to the task, so the reader is told to read
+        // every title, and how many there were. The budget cuts the tail
+        // first, then the cards past the first.
+        page.push_str(&format!(
+            "\n{SCOPED_HEADING}, other tasks' entries whose scope meets this task's, ordered by \
+             scope and not by value: read every title below, the one-line entries included, \
+             before the work starts. Nothing here binds.\n"
+        ));
+        let count_of = |shown: usize| {
+            format!(
+                "  {} in this scope, {shown} shown, ank show <LOG-id> prints one whole\n",
+                scoped.len()
+            )
+        };
+        let reserved = count_of(scoped.len()).chars().count();
+        let mut listed = 0usize;
+        for (i, s) in scoped.iter().enumerate() {
+            let head = format!(
+                "  {}  about {} {}  {}\n",
+                s.log.id, s.log.about, s.status, s.log.title
+            );
+            let entry = if i < SCOPED_CARDS {
+                format!("{head}    > {}\n", excerpt_at(&s.log.message(), 0))
+            } else {
+                head
+            };
+            if listed > 0
+                && page.chars().count() + entry.chars().count() + reserved > cfg.context_budget
+            {
+                break;
+            }
+            page.push_str(&entry);
+            listed += 1;
+        }
+        page.push_str(&count_of(listed));
     }
     if !apart.is_empty() {
         page.push_str(

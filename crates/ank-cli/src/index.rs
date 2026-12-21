@@ -2380,12 +2380,26 @@ impl Index {
         if !self.archive {
             return Ok(Vec::new());
         }
+        self.entries_where("archived = 1")
+    }
+
+    /// Every log entry this index answers for, live and, where it was asked
+    /// for the archive, archived, rebuilt from its row in the order of §3.
+    ///
+    /// What `recall --task` reads its LOGS IN THIS SCOPE from
+    /// (TASK-ace613a2e9e9): the scope, the `about`, the `records` and the
+    /// message of every entry, without opening a file.
+    pub fn log_entries(&self) -> Result<Vec<ank_core::Log>> {
+        self.entries_where(self.visible())
+    }
+
+    fn entries_where(&self, filter: &str) -> Result<Vec<ank_core::Log>> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT id, title, created, author, scope, about, seq, records, version, body \
-                 FROM entities WHERE archived = 1 AND kind = 'log' ORDER BY created, seq, id",
-            )
+                 FROM entities WHERE {filter} AND kind = 'log' ORDER BY created, seq, id"
+            ))
             .map_err(|e| self.err(e))?;
         let rows = stmt
             .query_map([], |r| {
