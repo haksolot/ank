@@ -201,13 +201,13 @@ where it is.
 **The verifier that cost least last time starts first.** Each run `done` or
 `ank verify` records carries its duration, and the next run of the same list
 starts the verifiers in order of what each took the last time it ran on this
-machine, the cheapest first; one never recorded starts after every one that
-was, in the order the task declares them. Up to `verifier_jobs` run side by
-side. **The first to fail in time is the answer:** nothing starts after it,
-and the verifiers still running are stopped, with every process they started.
-A verifier stopped that way has no answer, so nothing is recorded for it and
-the next `done` runs it again. The proof entries of a close that passes are
-written in the declared order, whatever order the verifiers ran in.
+machine, the cheapest first; one with no recorded duration starts after every
+one that has one, in the order the task declares them. Up to `verifier_jobs` run
+side by side. **The first to fail in time is the answer:** nothing starts after
+it, and the verifiers still running are stopped, with every process they
+started. A verifier stopped that way has no answer, so nothing is recorded for
+it and the next `done` runs it again. The proof entries of a close that passes
+are written in the declared order, whatever order the verifiers ran in.
 
 **A task with no verifier needs a proof you hand it.** There is nothing for
 `done` to run, so `--proof` becomes mandatory:
