@@ -406,7 +406,10 @@ fn with_origin_only_the_verbs_run_what_they_ran_before() {
     let ratify = format!("refs/ank/ratify/{A}");
     // Warm: every count below is two fewer than the history in this comment
     // gives, since a warm verb takes git's version and directories from
-    // `<git dir>/ank/git-cache` (TASK-032a158c2010).
+    // `<git dir>/ank/git-cache` (TASK-032a158c2010). And fewer again by the
+    // reads of `refs/ank/`, `HEAD` and `origin/HEAD` each verb takes from the
+    // ref files (TASK-b0f279b3de88): claim 11 -> 8, log and release 6 -> 5,
+    // done 14 -> 11, attest 9 -> 8, accept 10 -> 9, every network call the same.
     c.traced("warm", AGENT, &["status"]);
     let seen = c.every_verb();
     // Measured on 5e2d826a. `log` ran 4 there in the claim's own second, and
@@ -423,32 +426,32 @@ fn with_origin_only_the_verbs_run_what_they_ran_before() {
     let expected: [(&str, usize, Vec<String>); 7] = [
         (
             "claim",
-            11,
+            8,
             vec![
                 format!("ls-remote origin {claims}"),
                 format!("push origin {claims}"),
             ],
         ),
-        ("log", 6, vec![format!("push origin {claims}")]),
-        ("release", 6, vec![format!("push origin {claims}")]),
+        ("log", 5, vec![format!("push origin {claims}")]),
+        ("release", 5, vec![format!("push origin {claims}")]),
         (
             "claim2",
-            11,
+            8,
             vec![
                 format!("ls-remote origin {claims}"),
                 format!("push origin {claims}"),
             ],
         ),
-        ("done", 14, vec![format!("push origin {claims}")]),
+        ("done", 11, vec![format!("push origin {claims}")]),
         (
             "attest",
-            9,
+            8,
             vec![
                 format!("ls-remote origin {proof}"),
                 format!("push origin {proof}"),
             ],
         ),
-        ("accept", 10, vec![format!("push origin {ratify}")]),
+        ("accept", 9, vec![format!("push origin {ratify}")]),
     ];
     for ((name, count, got), (want_name, want_count, want)) in seen.iter().zip(expected.iter()) {
         assert_eq!(name, want_name);
@@ -467,7 +470,9 @@ fn with_origin_only_the_verbs_run_what_they_ran_before() {
     // archived paths in its `hash-object` (TASK-1a180fbf2009).
     let (out, calls) = c.traced("status-remote", AGENT, &["status", "--remote", "--json"]);
     // 23 warm: the version and the directories are kept (TASK-032a158c2010).
-    assert_eq!(calls.len(), 23, "status --remote --json: the git processes");
+    // 17: `refs/ank/`, `HEAD`, `origin/HEAD` and the default branch's tip are
+    // read from the ref files (TASK-b0f279b3de88).
+    assert_eq!(calls.len(), 17, "status --remote --json: the git processes");
     assert!(
         !calls
             .iter()

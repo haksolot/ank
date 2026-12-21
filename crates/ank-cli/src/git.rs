@@ -116,6 +116,9 @@ pub fn output(cwd: &Path, args: &[&str]) -> Result<Output> {
     if verb_of(args).is_some_and(moves_refs) {
         forget();
     }
+    if let Some(read) = files::answer(cwd, args) {
+        return Ok(read);
+    }
     Command::new("git")
         .current_dir(cwd)
         .args(args)
@@ -1663,6 +1666,363 @@ pub fn ank_records(
         .filter_map(|r| Some((r.object.clone(), records.get(&r.object)?.clone())))
         .collect();
     Ok((refs, asked))
+}
+
+/// `refs/ank/*`, `HEAD` and `origin/HEAD` read from git's ref files, in this
+/// process, without git (ADR-f51124ed593d, TASK-b0f279b3de88).
+///
+/// Three questions a read verb asked git on every invocation, each a process:
+/// the plane (`for-each-ref` over `refs/ank/`), the branch `HEAD` or
+/// `origin/HEAD` designates (`symbolic-ref --quiet`), and the commit `HEAD` or
+/// a branch names (`rev-parse --verify --quiet <name>^{commit}`). Each is
+/// answered here, in the bytes and with the exit git gives, and [`output`]
+/// hands that back in place of the process. **Anything else, or any doubt, is
+/// `None`, and git is asked exactly as before**: this reads only the layout
+/// it knows and declines every other.
+///
+/// **What it declines.** A repository using reftable or naming
+/// `extensions.refStorage` at all, whatever value (a `reftable` directory in
+/// the common git directory, or the word in its `config`). A name carrying
+/// anything but a plain branch name, so every `^`, `~`, `:` or `@{` and every
+/// hex string git might read as an object. A name some candidate of git's
+/// resolution order names before or besides `refs/heads/<name>` -- a tag of
+/// the same name, a ref under `refs/` or `refs/remotes/`, a file at the top of
+/// the git directory -- since which one wins, and whether git warns, is git's
+/// to say. A loose file that is a symbolic link, carries anything but one
+/// object name or one `ref: refs/...` line, or names a symbolic ref through
+/// another; a `packed-refs` line that is neither a ref nor a peeled object; a
+/// ref name with a character outside the conservative set git always accepts.
+///
+/// **Loose first, then `packed-refs`, for a concurrent `pack-refs`.** git packs
+/// by writing the new `packed-refs` (renamed into place, so a reader sees the
+/// old file whole or the new one whole) and only then deleting the loose files
+/// it packed. A loose file read before it is deleted is read; one already gone
+/// was in the `packed-refs` read after. Read the other way round, a ref could
+/// be packed after `packed-refs` was read and unlinked before its directory
+/// was walked, and be missed: the case git's own reader retries. Deleting a
+/// ref removes it from `packed-refs` first and its loose file second, so the
+/// same order sees it present or absent, never resurrected from a stale copy
+/// the loose file no longer shadows.
+///
+/// **Known differences**, accepted by the decision: a branch naming an object
+/// that is not a commit is answered as a commit, where git would peel or
+/// refuse it.
+mod files {
+    use std::collections::{BTreeMap, HashMap};
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::path::Path;
+    use std::process::{ExitStatus, Output};
+
+    const PLANE: [&str; 3] = [
+        "for-each-ref",
+        "--format=%(refname)%09%(objectname)",
+        super::ANK_NAMESPACE,
+    ];
+
+    /// The answer to `args` run in `cwd`, read from the ref files, or `None`
+    /// when git has to be asked.
+    pub(super) fn answer(cwd: &Path, args: &[&str]) -> Option<Output> {
+        let shape = Shape::of(args)?;
+        let dirs = super::dirs(cwd).ok().flatten()?;
+        if !readable(&dirs.common) {
+            return None;
+        }
+        let at = At {
+            git: &dirs.git,
+            common: &dirs.common,
+        };
+        match shape {
+            Shape::Plane => at.plane(),
+            Shape::Symbolic(name) => at.symbolic(name),
+            Shape::Commit(name) => at.commit(name),
+        }
+    }
+
+    enum Shape<'a> {
+        Plane,
+        Symbolic(&'a str),
+        Commit(&'a str),
+    }
+
+    impl<'a> Shape<'a> {
+        fn of(args: &[&'a str]) -> Option<Shape<'a>> {
+            if args == PLANE {
+                return Some(Shape::Plane);
+            }
+            match args {
+                ["symbolic-ref", "--quiet", name]
+                    if *name == "HEAD" || *name == super::ORIGIN_HEAD =>
+                {
+                    Some(Shape::Symbolic(name))
+                }
+                ["rev-parse", "--verify", "--quiet", rev] => {
+                    let name = rev.strip_suffix("^{commit}")?;
+                    (name == "HEAD" || branch_name(name)).then_some(Shape::Commit(name))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    /// Whether the repository keeps its refs in the files this reads.
+    fn readable(common: &Path) -> bool {
+        if fs::symlink_metadata(common.join("reftable")).is_ok() {
+            return false;
+        }
+        // A key named so in any section, or an `[extensions]` header carrying
+        // it on the same line, is enough to decline: a value is never read,
+        // so a remote URL through a directory of that name is not one.
+        match fs::read(common.join("config")) {
+            Ok(bytes) => !String::from_utf8_lossy(&bytes).lines().any(|line| {
+                let line = line.trim_start().to_ascii_lowercase();
+                line.starts_with("refstorage")
+                    || (line.starts_with('[') && line.contains("refstorage"))
+            }),
+            Err(_) => false,
+        }
+    }
+
+    /// A component git accepts in every version and every platform: no
+    /// character it forbids or treats specially, no leading dot, no `.lock`.
+    fn component(c: &str) -> bool {
+        !c.is_empty()
+            && !c.starts_with('.')
+            && !c.ends_with('.')
+            && !c.ends_with(".lock")
+            && !c.contains("..")
+            && c.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+    }
+
+    fn ref_name(name: &str) -> bool {
+        name.starts_with("refs/") && name.split('/').all(component)
+    }
+
+    /// A branch name as a user or a config writes it, and nothing git could
+    /// read as anything else: no revision syntax, no object name.
+    fn branch_name(name: &str) -> bool {
+        !name.starts_with('-')
+            && !name.bytes().all(|b| b.is_ascii_hexdigit())
+            && name.split('/').all(component)
+    }
+
+    fn oid(s: &str) -> bool {
+        matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    /// What a loose ref file holds.
+    enum Loose {
+        Absent,
+        Object(String),
+        Symbolic(String),
+    }
+
+    /// `None` is a file this does not read: git is asked.
+    fn loose(path: &Path) -> Option<Loose> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Some(Loose::Absent),
+            Err(_) => return None,
+            Ok(m) if m.is_dir() => return Some(Loose::Absent),
+            Ok(m) if !m.is_file() => return None,
+            Ok(_) => {}
+        }
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            // Gone between the stat and the read: deleted or packed, and the
+            // packed file is read after.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Some(Loose::Absent),
+            Err(_) => return None,
+        };
+        let line = text.strip_suffix('\n').unwrap_or(&text);
+        if let Some(target) = line.strip_prefix("ref: ") {
+            return ref_name(target).then(|| Loose::Symbolic(target.to_string()));
+        }
+        oid(line).then(|| Loose::Object(line.to_string()))
+    }
+
+    /// `packed-refs`, name to object; empty when there is none, `None` when a
+    /// line is one this does not read.
+    fn packed(common: &Path) -> Option<HashMap<String, String>> {
+        let text = match fs::read_to_string(common.join("packed-refs")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Some(HashMap::new()),
+            Err(_) => return None,
+        };
+        let mut refs = HashMap::new();
+        for line in text.lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            if let Some(peeled) = line.strip_prefix('^') {
+                if !oid(peeled) {
+                    return None;
+                }
+                continue;
+            }
+            let (object, name) = line.split_once(' ')?;
+            if !oid(object) {
+                return None;
+            }
+            refs.insert(name.to_string(), object.to_string());
+        }
+        Some(refs)
+    }
+
+    fn reply(code: i32, stdout: String) -> Option<Output> {
+        #[cfg(unix)]
+        let status = {
+            use std::os::unix::process::ExitStatusExt;
+            ExitStatus::from_raw(code << 8)
+        };
+        #[cfg(windows)]
+        let status = {
+            use std::os::windows::process::ExitStatusExt;
+            ExitStatus::from_raw(code as u32)
+        };
+        Some(Output {
+            status,
+            stdout: stdout.into_bytes(),
+            stderr: Vec::new(),
+        })
+    }
+
+    struct At<'a> {
+        /// This worktree's git directory, where `HEAD` is.
+        git: &'a Path,
+        /// The common one, where every other ref is.
+        common: &'a Path,
+    }
+
+    impl At<'_> {
+        fn file(&self, name: &str) -> std::path::PathBuf {
+            let base = if name == "HEAD" {
+                self.git
+            } else {
+                self.common
+            };
+            base.join(name)
+        }
+
+        /// `for-each-ref --format=%(refname)%09%(objectname) refs/ank/`.
+        fn plane(&self) -> Option<Output> {
+            let mut refs = BTreeMap::new();
+            self.walk("refs/ank", &mut refs)?;
+            for (name, object) in packed(self.common)? {
+                if name.starts_with(super::ANK_NAMESPACE) {
+                    if !ref_name(&name) {
+                        return None;
+                    }
+                    refs.entry(name).or_insert(object);
+                }
+            }
+            let listing = refs
+                .iter()
+                .map(|(name, object)| format!("{name}\t{object}\n"))
+                .collect();
+            reply(0, listing)
+        }
+
+        /// The loose refs under `prefix`, skipping what git's own walk skips:
+        /// a name starting with a dot, and a `.lock` an update is writing.
+        fn walk(&self, prefix: &str, into: &mut BTreeMap<String, String>) -> Option<()> {
+            let entries = match fs::read_dir(self.common.join(prefix)) {
+                Ok(e) => e,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Some(()),
+                Err(_) => return None,
+            };
+            for entry in entries {
+                let entry = entry.ok()?;
+                let file = entry.file_name();
+                let file = file.to_str()?;
+                if file.starts_with('.') || file.ends_with(".lock") {
+                    continue;
+                }
+                let name = format!("{prefix}/{file}");
+                if !component(file) {
+                    return None;
+                }
+                if entry.file_type().ok()?.is_dir() {
+                    self.walk(&name, into)?;
+                    continue;
+                }
+                match loose(&entry.path())? {
+                    Loose::Object(object) => {
+                        into.insert(name, object);
+                    }
+                    Loose::Absent => {}
+                    Loose::Symbolic(_) => return None,
+                }
+            }
+            Some(())
+        }
+
+        /// `symbolic-ref --quiet <name>`: the target and 0, or nothing and 1
+        /// for a ref that is absent or not symbolic.
+        fn symbolic(&self, name: &str) -> Option<Output> {
+            match loose(&self.file(name))? {
+                // A chain answers differently across git versions.
+                Loose::Symbolic(target) => match loose(&self.file(&target))? {
+                    Loose::Symbolic(_) => None,
+                    _ => reply(0, format!("{target}\n")),
+                },
+                // No HEAD at all is not a repository git would read.
+                Loose::Absent if name == "HEAD" => None,
+                Loose::Object(_) | Loose::Absent => reply(1, String::new()),
+            }
+        }
+
+        /// `rev-parse --verify --quiet <name>^{commit}`, for `HEAD` and a
+        /// plain branch name.
+        fn commit(&self, name: &str) -> Option<Output> {
+            let packed = packed(self.common)?;
+            let target = if name == "HEAD" {
+                match loose(&self.file("HEAD"))? {
+                    Loose::Object(object) => return reply(0, format!("{object}\n")),
+                    Loose::Absent => return None,
+                    Loose::Symbolic(target) => target,
+                }
+            } else {
+                let branch = format!("{}{name}", super::HEADS_PREFIX);
+                let others = [
+                    self.git.join(name),
+                    self.common.join(name),
+                    self.common.join(format!("refs/{name}")),
+                    self.common.join(format!("refs/tags/{name}")),
+                    self.common.join(format!("refs/remotes/{name}")),
+                    self.common.join(format!("refs/remotes/{name}/HEAD")),
+                ];
+                if others.iter().any(|p| fs::symlink_metadata(p).is_ok()) {
+                    return None;
+                }
+                let claimed = [
+                    format!("refs/{name}"),
+                    format!("refs/tags/{name}"),
+                    format!("refs/remotes/{name}"),
+                    format!("refs/remotes/{name}/HEAD"),
+                ];
+                if claimed.iter().any(|n| packed.contains_key(n)) {
+                    return None;
+                }
+                branch
+            };
+            // `HEAD` may name a per-worktree ref; only a branch is read here.
+            if !target.starts_with(super::HEADS_PREFIX) {
+                return None;
+            }
+            match loose(&self.common.join(&target))? {
+                Loose::Object(object) => reply(0, format!("{object}\n")),
+                Loose::Symbolic(_) => None,
+                Loose::Absent => match packed.get(&target) {
+                    Some(object) => reply(0, format!("{object}\n")),
+                    // An unborn HEAD: git answers nothing, with 1. A branch
+                    // that does not exist: git decides what else it names.
+                    None if name == "HEAD" => reply(1, String::new()),
+                    None => None,
+                },
+            }
+        }
+    }
 }
 
 /// Reads a symbolic ref in full form. `symbolic-ref --short` is avoided on
