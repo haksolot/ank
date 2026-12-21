@@ -273,7 +273,7 @@ fn help_order() -> Vec<String> {
 /// was edited, in the same commit.
 ///
 /// `skills` was declared here ahead of the ratification of the §4 document
-/// that lists it, now SPEC-49a0cb7a7bea, and left in the commit of
+/// that lists it, now SPEC-734add150ae2, and left in the commit of
 /// TASK-544ec9655570 that ships it.
 ///
 /// `update` was declared here ahead of the ratification of the §4 document
@@ -285,11 +285,11 @@ fn help_order() -> Vec<String> {
 /// of TASK-97fd1992567a that ships it.
 ///
 /// `signers` was declared here because the §4 document that lists it, now
-/// SPEC-49a0cb7a7bea, declared it ahead of its dispatch (ADR-5c6db7a161b8),
+/// SPEC-734add150ae2, declared it ahead of its dispatch (ADR-5c6db7a161b8),
 /// and it left in the commit of TASK-3a7a73ccf2b7 that ships it.
 ///
 /// `hooks` was declared here ahead of the ratification of the §4 document that
-/// lists it, SPEC-49a0cb7a7bea (ADR-67f7abf3657e, ADR-43cbb20dcbf1), and left
+/// lists it, SPEC-734add150ae2 (ADR-67f7abf3657e, ADR-43cbb20dcbf1), and left
 /// in the commit of TASK-f248037e8bab that ships it.
 const NOT_YET_DISPATCHED: [&str; 0] = [];
 
@@ -297,12 +297,10 @@ const NOT_YET_DISPATCHED: [&str; 0] = [];
 /// left ahead of the document dropping it, because dropping it is a proposed
 /// successor that only a signed `accept` makes binding.
 ///
-/// `tui` left with the terminal reader (ADR-b472abab1abd, TASK-e2bc8b2b2c03).
-/// SPEC-734add150ae2 drops its line and waits for ratification; until then
-/// SPEC-49a0cb7a7bea is the document this suite reads, and it lists `tui`.
-/// `a_retired_verb_is_still_listed_by_the_ratified_section_4` fails once the
-/// ratified block stops listing it, which is the moment to remove the entry.
-const RETIRED_FROM_SECTION_4: [&str; 1] = ["tui"];
+/// `tui` was here, having left with the terminal reader (ADR-b472abab1abd,
+/// TASK-e2bc8b2b2c03) while the §4 document before it still listed it, and left in
+/// the change that ratified its successor, SPEC-734add150ae2.
+const RETIRED_FROM_SECTION_4: [&str; 0] = [];
 
 /// A verb the binary answers to and §4 never mentions. `attest`, `init` and
 /// `help` were exactly that until TASK-5c868c20472f, and a reader comparing the
