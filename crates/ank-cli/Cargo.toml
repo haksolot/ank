@@ -45,23 +45,16 @@ ank-core = { path = "../ank-core" }
 # (ADR-6fd69efb629c). No third-party code enters with it: the crate is in this
 # workspace and has no dependencies of its own.
 ank-contract = { path = "../ank-contract" }
-# The terminal reader of ADR-8bd76e8d7c4e, which ships as the verb `ank tui`
-# rather than as a sibling binary: a human types `ank tui`, and a separate
-# executable is invisible to precisely the people it exists for. The dependency
-# points this way and only this way -- `ank-tui` reaches the corpus by running
-# this binary, so it does not link back, and `crates/ank-tui/tests/dependencies.rs`
-# reads the graph to keep that true.
-ank-tui = { path = "../ank-tui" }
 # The protocol surface of ADR-fd98f4bc6dea, which ships as the verb `ank mcp`
-# rather than as a sibling binary, on the reading ADR-8bd76e8d7c4e gave for
-# `tui`. The dependency points this way and only this way: `ank-mcp` reaches the
+# rather than as a sibling binary: every route carries one executable
+# (ADR-1ea31c2f3c5a). The dependency points this way and only this way: `ank-mcp` reaches the
 # corpus by running this binary, so it does not link back -- one executable is
 # not one process, and `crates/ank-mcp/tests/dependencies.rs` reads the graph to
 # keep that true.
 ank-mcp = { path = "../ank-mcp" }
 # The watcher of ADR-4b45f344344f, which ships as the verb `ank watch` rather
-# than as a sibling binary, on the reading ADR-8bd76e8d7c4e gave for `tui` and
-# ADR-1ea31c2f3c5a made general. The dependency points this way and only this
+# than as a sibling binary, because every route carries one executable
+# (ADR-1ea31c2f3c5a). The dependency points this way and only this
 # way: the watcher reaches a declared corpus by running this binary, so it does
 # not link back, and `crates/ank-daemon/tests/dependencies.rs` reads the graph
 # to keep that true. Being started by this verb is not answering one -- the

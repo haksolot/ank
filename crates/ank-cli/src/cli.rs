@@ -1159,51 +1159,9 @@ fn not_implemented(spec: &CommandSpec) -> CliError {
     .with_hint(format!("ank show {task}"))
 }
 
-/// `tui`, the terminal reader (ADR-8bd76e8d7c4e, §4).
-///
-/// Three things happen here and nothing else does: the refusal a caller with no
-/// terminal is owed, the resolution of the corpus so that a missing `.ank/` is
-/// the refusal it already is rather than a screen with an error on it, and the
-/// address the reader spawns this binary with.
-///
-/// **The order is the refusal's.** The terminal check is first because it is
-/// the cheapest and because it is the one an agent that typed `ank tui` by
-/// accident needs: `ank` is run by agents far more often than by people, and a
-/// process that hung holding a terminal it does not have would be the worst
-/// answer of the three.
-///
-/// **`current_exe` and not a name looked up on `PATH`.** The reader must run
-/// *this* build, or the frames it draws come from a different corpus reader
-/// than the one the caller invoked, and the version they disagree on would be
-/// invisible on the screen.
-fn tui(inv: &Invocation, cwd: &std::path::Path, out: &mut dyn std::io::Write) -> Result<ExitCode> {
-    if !ank_tui::attached() {
-        return Err(refused(ank_tui::no_terminal()));
-    }
-    let _repo = resolved(inv, cwd)?;
-    let exe = std::env::current_exe().map_err(|e| {
-        CliError::new(
-            ExitCode::Environment,
-            format!("cannot find this binary to run it: {e}"),
-        )
-        .with_hint(ank_tui::INSTEAD)
-    })?;
-    let address = ank_tui::Address {
-        exe,
-        cwd: cwd.to_path_buf(),
-        // The caller's own address, passed through rather than the path just
-        // resolved: the child then walks exactly as the parent did, so there is
-        // one resolution and not two (ADR-9e56318631f3).
-        repo: inv.repo().map(str::to_string),
-        worktree: inv.worktree().map(str::to_string),
-    };
-    ank_tui::run(&address, inv.json(), out).map_err(refused)
-}
-
 /// `mcp`, the protocol surface (ADR-fd98f4bc6dea, §4).
 ///
-/// The same two things `tui` does above, for the same reasons and minus the
-/// terminal. The corpus is resolved here so that a missing `.ank/` is the
+/// Two things happen here and nothing else does. The corpus is resolved here so that a missing `.ank/` is the
 /// refusal it already is, printed where a person starting a server will see it,
 /// rather than a JSON-RPC error the first client has to decode. And the address
 /// is built here, because both halves of it are the caller's foundation and
@@ -1353,11 +1311,6 @@ fn watching(f: ank_daemon::Fail) -> CliError {
         Some(hint) => err.with_hint(hint),
         None => err,
     }
-}
-
-/// A refusal the reader raised, in the shape this file renders.
-fn refused(r: ank_tui::Refused) -> CliError {
-    CliError::new(r.code, r.message).with_hint(r.hint)
 }
 
 /// Entry point. Returns the exit code; never calls `exit` itself, so that it
@@ -1707,17 +1660,7 @@ fn dispatch(
         }
         return Ok(code);
     }
-    // The fourth, and the reason is its own (ADR-8bd76e8d7c4e). `tui` is a
-    // reader that reaches the corpus by *running this binary*, so the
-    // foundation it needs is the one every child call establishes for itself:
-    // loading a config and resolving an identity here would be a second
-    // resolution, free to disagree with the twenty the session then makes.
-    // What is checked here is what a child cannot check — that there is a
-    // terminal to draw on — and that the corpus resolves at all.
-    if inv.command == "tui" {
-        return tui(&inv, cwd, out);
-    }
-    // The fifth, and it is the fourth's reasoning exactly (ADR-fd98f4bc6dea).
+    // The fourth, and the reason is its own (ADR-fd98f4bc6dea).
     // `mcp` is a surface that reaches the corpus by *running this binary*, once
     // per call, so the foundation it needs is the one each of those children
     // establishes for itself. What is checked here is what a child cannot check:
@@ -1725,7 +1668,7 @@ fn dispatch(
     if inv.command == "mcp" {
         return mcp(&inv, cwd, out);
     }
-    // The sixth, and it goes one step further than the two above it
+    // The fifth, and it goes one step further than the one above it
     // (ADR-4b45f344344f). `watch` resolves no corpus at all: what it keeps warm
     // is what the reader declared outside every repository, so there is nothing
     // in the working directory for it to need, and a `.ank/` demanded here
@@ -1736,7 +1679,7 @@ fn dispatch(
     if inv.command == "watch" {
         return watch(&inv, out);
     }
-    // The seventh, and the reason is `help`'s (ADR-e1d750884b82). What `skills`
+    // The sixth, and the reason is `help`'s (ADR-e1d750884b82). What `skills`
     // answers about is this binary, not a corpus: the skills were read into it
     // at build time, and the installers run it right after unpacking, in
     // whatever directory the person happened to be in. A `.ank/` or a git
@@ -1746,7 +1689,7 @@ fn dispatch(
     if inv.command == "skills" {
         return crate::skills::run(&inv, cwd, out);
     }
-    // The seventh's reason again (ADR-43cbb20dcbf1). What `hooks` installs is
+    // The sixth's reason again (ADR-43cbb20dcbf1). What `hooks` installs is
     // this binary, into the agent's own settings outside every repository, and
     // what it runs is called by a harness wherever the agent happens to be: a
     // `.ank/` demanded here would refuse it outside a corpus, where `run` has
@@ -1754,7 +1697,7 @@ fn dispatch(
     if inv.command == "hooks" {
         return crate::hooks::run(&inv, cwd, out);
     }
-    // The eighth, for the seventh's reason (ADR-35a57bfe4cde). What `update`
+    // The seventh, for the sixth's reason (ADR-35a57bfe4cde). What `update`
     // answers about is this binary and the releases published of it, and a
     // binary that could only learn it is behind from inside a corpus would go
     // quiet in exactly the directory a person updates from.
@@ -2080,7 +2023,7 @@ mod tests {
         // routed today, and all must be clear of it.
         for routed in [
             "init", "help", "config", "claim", "context", "verify", "done", "log", "release",
-            "new", "find", "attest", "amend", "show", "edit", "migrate", "tui", "mcp", "watch",
+            "new", "find", "attest", "amend", "show", "edit", "migrate", "mcp", "watch",
             "skills", "hooks", "update",
         ] {
             assert_eq!(

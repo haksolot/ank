@@ -34,14 +34,19 @@ verifiers:
     default: true
   test-ank-mcp:
     run: "command -v mise >/dev/null 2>&1 || { echo \"mise is not installed: https://mise.jdx.dev/installing-mise.html\" >&2; exit 127; }; cargo build -q -p ank-cli --bin ank && mise x -- cargo-nextest nextest run -p ank-mcp"
-    inputs: ["crates/ank-cli/**", "crates/ank-contract/**", "crates/ank-core/**", "crates/ank-daemon/**", "crates/ank-mcp/**", "crates/ank-tui/**", "Cargo.toml", "Cargo.lock", ".config/nextest.toml", "skill/**", "mise.toml", "mise.lock", "rust-toolchain.toml"]
+    inputs: ["crates/ank-cli/**", "crates/ank-contract/**", "crates/ank-core/**", "crates/ank-daemon/**", "crates/ank-mcp/**", "Cargo.toml", "Cargo.lock", ".config/nextest.toml", "skill/**", "mise.toml", "mise.lock", "rust-toolchain.toml"]
     timeout: 10m
     default: true
+  # The vestige of the terminal reader, removed with crates/ank-tui
+  # (ADR-b472abab1abd; the reader is now haksolot/lazyank). The name stays
+  # because tasks written before the removal list it in verify:, and done
+  # refuses at exit 9 a task naming a verifier absent from here. It builds the
+  # binary and tests nothing; default false, so no new task carries it.
   test-ank-tui:
-    run: "command -v mise >/dev/null 2>&1 || { echo \"mise is not installed: https://mise.jdx.dev/installing-mise.html\" >&2; exit 127; }; cargo build -q -p ank-cli --bin ank && mise x -- cargo-nextest nextest run -p ank-tui"
-    inputs: ["crates/ank-cli/**", "crates/ank-contract/**", "crates/ank-core/**", "crates/ank-daemon/**", "crates/ank-mcp/**", "crates/ank-tui/**", "Cargo.toml", "Cargo.lock", ".config/nextest.toml", "skill/**", "mise.toml", "mise.lock", "rust-toolchain.toml"]
+    run: "cargo build -q --locked -p ank-cli --bin ank"
+    inputs: ["crates/ank-cli/**", "crates/ank-contract/**", "crates/ank-core/**", "crates/ank-daemon/**", "crates/ank-mcp/**", "Cargo.toml", "Cargo.lock", "skill/**", "rust-toolchain.toml"]
     timeout: 10m
-    default: true
+    default: false
   test-ank-cli:
     run: "command -v mise >/dev/null 2>&1 || { echo \"mise is not installed: https://mise.jdx.dev/installing-mise.html\" >&2; exit 127; }; mise x -- cargo-nextest nextest run -p ank-cli"
     inputs: ["**", "mise.toml", "mise.lock", "rust-toolchain.toml"]

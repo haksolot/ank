@@ -5051,6 +5051,20 @@ fn a_verb_is_never_abbreviated() {
     assert!(said.contains("unknown command 'cl'"), "{said}");
 }
 
+/// The terminal reader left the workspace (ADR-b472abab1abd): `tui` is refused
+/// exactly as a verb that never existed is, and no listing offers it.
+#[test]
+fn tui_is_refused_like_any_unknown_verb() {
+    let r = Repo::new();
+    let out = r.ank("claude-code@ank", &["tui"]);
+    let said = stderr(&out);
+    assert_eq!(code(&out), 1, "{said}");
+    assert!(said.contains("unknown command 'tui'"), "{said}");
+    assert!(!said.contains("|tui|"), "the hint still offers tui: {said}");
+    let help = stdout(&ank_command().args(["help", "--json"]).output().unwrap());
+    assert!(!help.contains(r#""name":"tui""#), "{help}");
+}
+
 /// A second claim under one identity is refused (TASK-a548c95261a5).
 ///
 /// Observed while dogfooding: a task claimed in one terminal follows you into a
@@ -29059,7 +29073,7 @@ fn help_adds_no_verb_and_no_flag() {
     assert_eq!(
         listed_verbs(&listing).join(" "),
         "context claim show log verify done release new review accept read reject close amend \
-         attest find recall status graph scope tui mcp watch edit check migrate archive config \
+         attest find recall status graph scope mcp watch edit check migrate archive config \
          signers init skills hooks update help",
     );
     for verb in listed_verbs(&listing) {
