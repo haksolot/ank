@@ -5,7 +5,7 @@ slug: a-read-verb-reads-refs-ank-head-and-origin-head
 title: A read verb reads refs/ank, HEAD and origin/HEAD from git's ref files, and asks git on reftable or any name it does not resolve itself
 created: 2026-12-21T09:03:45Z
 author: haksolot@vmi3223161
-status: open
+status: in_progress
 scope:
   - crates/ank-cli/src/git.rs
   - crates/ank-cli/tests/**
@@ -16,7 +16,7 @@ criteria_by: creator
 verify: [fmt-check, test-ank-core, test-ank-contract, test-ank-daemon, test-ank-mcp, test-ank-cli]
 method: tdd
 schema: 4
-version: 1
+version: 2
 ---
 
 Implements the ref half of ADR-f51124ed593d (proposed: land after Sean ratifies). Blocked by TASK-032a158c2010 because both edit git.rs. Prototype numbers in LOG-40c2937484f7; the prototype's fallbacks (reftable, unborn HEAD, worktrees) were not exercised there, which is why the criterion names each.
