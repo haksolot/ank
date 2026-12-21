@@ -307,3 +307,124 @@ fn every_archive_the_release_builds_is_named_by_the_formula_or_the_manifest() {
         "the formula and the manifest name an archive the release does not build"
     );
 }
+
+/// The jobs of a workflow, by name, each with its lines; the lines above
+/// `jobs:` come back under the name `(workflow)`.
+fn jobs<'a>(file: &str, text: &'a str) -> Vec<(String, Vec<&'a str>)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "jobs:")
+        .unwrap_or_else(|| panic!("{file}: no jobs:"));
+    let mut found = vec![("(workflow)".to_string(), lines[..at].to_vec())];
+    for l in &lines[at + 1..] {
+        let is_job = l.len() > 2
+            && l.starts_with("  ")
+            && !l.starts_with("   ")
+            && !l.trim_start().starts_with('#')
+            && l.ends_with(':');
+        if is_job {
+            let name = l.trim().trim_end_matches(':');
+            found.push((name.to_string(), job(file, text, name)));
+        }
+    }
+    assert!(found.len() > 2, "{file}: no job read");
+    found
+}
+
+/// Every archive and every `.sha256` the release publishes carries a build
+/// provenance attestation, made in the job that builds it, by
+/// `actions/attest-build-provenance` pinned to a commit (TASK-7ebd951e783a,
+/// ADR-87138375d899). The two permissions the attestation needs are that
+/// job's, and `attestations: write` is granted nowhere else in the file.
+#[test]
+fn the_build_job_attests_every_archive_and_checksum_it_publishes() {
+    let release = read(".github/workflows/release.yml");
+    let all = jobs("release.yml", &release);
+
+    let holding = |needle: &str| -> BTreeSet<String> {
+        all.iter()
+            .filter(|(_, lines)| {
+                lines
+                    .iter()
+                    .any(|l| !l.trim_start().starts_with('#') && l.contains(needle))
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    assert_eq!(
+        holding("attest-build-provenance@"),
+        set(["build"]),
+        "the attestation is made in the job that builds the files, and there alone"
+    );
+    assert_eq!(
+        holding("attestations: write"),
+        set(["build"]),
+        "attestations: write is granted to build alone"
+    );
+    // publish-npm holds its own for npm's Trusted Publishing until npm is
+    // retired (TASK-52cdbd0bbd3c); no other job, and never the workflow.
+    let id_token = holding("id-token: write");
+    assert!(id_token.contains("build"), "build holds no id-token: write");
+    assert!(
+        id_token.is_subset(&set(["build", "publish-npm"])),
+        "id-token: write is granted to {id_token:?}"
+    );
+
+    let build = job("release.yml", &release, "build");
+    let pin = build
+        .iter()
+        .find_map(|l| {
+            l.trim_start()
+                .trim_start_matches("- ")
+                .strip_prefix("uses: actions/attest-build-provenance@")
+        })
+        .expect("build uses no actions/attest-build-provenance");
+    let sha = pin.split_whitespace().next().unwrap();
+    assert!(
+        sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+        "actions/attest-build-provenance is pinned to {sha:?}, which is no commit"
+    );
+
+    // The subjects: the block under `subject-path: |`, up to the next key.
+    let at = build
+        .iter()
+        .position(|l| l.trim() == "subject-path: |")
+        .expect("the attestation names no subject-path block");
+    let indent = build[at].len() - build[at].trim_start().len();
+    let subjects: BTreeSet<String> = build[at + 1..]
+        .iter()
+        .take_while(|l| l.len() - l.trim_start().len() > indent)
+        .map(|l| l.trim().to_string())
+        .collect();
+    assert_eq!(
+        subjects,
+        set(["dist/*.tar.gz", "dist/*.zip", "dist/*.sha256"]),
+        "the attestation covers every archive and every checksum file"
+    );
+
+    // What `publish` uploads is exactly what was attested.
+    let publish = job("release.yml", &release, "publish").join("\n");
+    assert!(
+        publish.contains("dist/*.tar.gz dist/*.zip dist/*.sha256"),
+        "publish uploads other files than the ones attested"
+    );
+}
+
+/// The pages a person reads say how to check an archive by hand, and whether
+/// the releases it comes from can be replaced (TASK-7ebd951e783a).
+#[test]
+fn the_install_page_shows_the_verification_and_releasing_names_immutable_releases() {
+    let install = read("docs/install.md");
+    assert!(
+        install.contains("gh attestation verify ank-<version>-")
+            && install.contains("--repo haksolot/ank"),
+        "docs/install.md shows no gh attestation verify for a downloaded archive"
+    );
+    let releasing = read("docs/releasing.md").replace('\n', " ");
+    assert!(
+        releasing.contains("immutable releases")
+            && releasing.contains("repos/haksolot/ank/immutable-releases"),
+        "docs/releasing.md does not say how immutable releases are turned on and read"
+    );
+}

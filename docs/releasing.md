@@ -58,7 +58,9 @@ that is awkward to take back. On a dispatch the version job says there is no tag
 to compare and skips the comparison, the five builds and the four npm smoke
 tests run in full, the manifests job derives the Homebrew formula and the Scoop
 manifest from the archives the dispatch built and keeps them as an artifact,
-and the two publish jobs do not start.
+and the two publish jobs do not start. Each build row attests its archive and
+its `.sha256` on a dispatch too, so the rehearsal shows the attestation step
+green for every row before a tag depends on it.
 
 ## Tag
 
@@ -77,7 +79,10 @@ What the run then does, in order:
 2. **build** runs the tests and packages one archive per target:
    `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` on an arm64
    runner, `aarch64-apple-darwin`, `x86_64-apple-darwin` on an Intel runner,
-   and `x86_64-pc-windows-msvc`, each with a `.sha256`.
+   and `x86_64-pc-windows-msvc`, each with a `.sha256`. The same job attests
+   the archive and its `.sha256` with `actions/attest-build-provenance` and
+   reads both back with `gh attestation verify`, so every file the release
+   publishes names the run that built it.
 3. **manifests** rewrites `Formula/ank.rb` and `bucket/ank.json` with
    `.github/scripts/manifests.sh`, from the version and the five `.sha256`
    files the build wrote.
@@ -94,6 +99,21 @@ A version with a prerelease suffix, `v0.9.0-rc1`, publishes under the npm
 dist-tag `next` and as a GitHub prerelease, so it is installable by whoever asks
 for it by name and never becomes what a bare `npm install -g @haksolot/ank`
 resolves to. Anything else publishes as `latest`.
+
+## Immutable releases
+
+Immutable releases are a repository setting, and a human with admin rights on
+the repository turns it on under Settings, General, Releases. Once on, a
+published release keeps its assets and its tag: an archive and its `.sha256`
+can be neither replaced nor deleted, and the tag stays on its commit. Read the
+setting with:
+
+    gh api repos/haksolot/ank/immutable-releases
+
+It answered `{"enabled":true,"enforced_by_owner":false}` on 2026-12-20: immutable
+releases are on for this repository. Together with the attestation `build`
+makes, a file served by the release page is the one the tagged run built, and
+`gh attestation verify` says which run that was.
 
 ## Trusted Publishing
 

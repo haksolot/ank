@@ -272,7 +272,11 @@ pub fn new(
                     ));
                 }
             }
-            let constraint = required(inv, "--constraint", "the binding rule, in one sentence")?;
+            // Refused blank through `required`, then taken as given: its
+            // trim would drop the indent of the first line, which a rule
+            // quoting code or YAML needs (TASK-d39a2c4abd6f).
+            required(inv, "--constraint", "the binding rule, in one sentence")?;
+            let constraint = inv.value("--constraint").unwrap_or_default().to_string();
             Entity::Adr(Adr {
                 amends: amends_of(inv, &store)?,
                 supersedes: supersedes_of(inv, &store, kind)?,
