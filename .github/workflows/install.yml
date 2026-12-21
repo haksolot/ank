@@ -19,10 +19,18 @@ name: install
 # place: main takes no direct push, so every other commit arrives through a pull
 # request and `pull_request` already tests it. Listening to both ran this
 # workflow twice per commit.
+#
+# A pull request whose changes are all under .ank/ does not run it
+# (TASK-c897b792b2aa): a corpus change reaches neither installer nor the ank
+# this tree builds. None of its checks is required by the ruleset on main, so a
+# filtered-out run leaves no required check pending. A push to main is never
+# filtered.
 on:
   push:
     branches: [main]
   pull_request:
+    paths-ignore:
+      - ".ank/**"
 
 # Read-only. This workflow publishes nothing; it reads the release page.
 permissions:
