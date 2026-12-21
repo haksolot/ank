@@ -79,6 +79,7 @@ mod ratify_ref;
 mod recall;
 mod recall_links;
 mod ref_record_compat;
+mod refs_direct;
 mod refusal_json;
 mod reject;
 mod release_counts;

@@ -20953,7 +20953,9 @@ fn check_names_a_corpus_behind_the_default_branch_and_status_says_how_far() {
 /// Counted with `GIT_TRACE` at an absolute path, which prints one `trace:
 /// built-in:` line per git process, never timed. The count is exact: at
 /// 409bb93c this corpus cost `check --json` 18 processes, six of them listings,
-/// and one listing per revision brings it to 14.
+/// and one listing per revision brings it to 14. 11 once `refs/ank/`, `HEAD`
+/// and the default branch's tip are read from the ref files
+/// (TASK-b0f279b3de88), the listings unchanged.
 #[test]
 fn a_revisions_corpus_is_listed_by_one_git_process() {
     let r = drifting_repo();
@@ -20998,7 +21000,7 @@ fn a_revisions_corpus_is_listed_by_one_git_process() {
     );
     assert_eq!(
         starts.len(),
-        14,
+        11,
         "check --json on two differing revisions starts this many git processes: \
          {starts:#?}"
     );
@@ -30850,7 +30852,9 @@ fn find_json_starts_as_many_git_processes_as_before_the_revision() {
             .expect("the binary must have been built");
         assert_eq!(code(&out), 0, "{}", stderr(&out));
         assert!(stdout(&out).contains("\"revision\":\""), "{}", stdout(&out));
-        let text = std::fs::read_to_string(&trace).expect("git must have written the trace");
+        // No file is no git process: git writes the trace when it starts,
+        // and the `--peers` count below is what proves the trace is on.
+        let text = std::fs::read_to_string(&trace).unwrap_or_default();
         let _ = std::fs::remove_file(&trace);
         text.lines()
             .filter(|l| l.contains("trace: built-in: git "))
@@ -30863,7 +30867,9 @@ fn find_json_starts_as_many_git_processes_as_before_the_revision() {
         ),
         // Two fewer than ddc88345's (4, 8): warm, the version and the
         // directories come from `<git dir>/ank/git-cache` (TASK-032a158c2010).
-        (2, 6),
+        // (0, 3) once `refs/ank/` and `HEAD` are read from the ref files,
+        // here and in the peer (TASK-b0f279b3de88).
+        (0, 3),
         "find --json, without and with --peers, starts this many git processes"
     );
 }

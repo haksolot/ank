@@ -427,7 +427,23 @@ fn status_and_context_start_no_ls_remote() {
     for verb in ["status", "context"] {
         let run = ank_in(&tree, &bare.to_string_lossy(), &[verb]);
         assert_eq!(run.code(), Some(0), "{verb}: {}", run.stderr());
-        let gits = run.gits();
+        let mut gits = run.gits();
+        if gits.is_empty() {
+            // A warm `context` reads the refs from the files and its
+            // directories from the cache, and may start no git at all
+            // (TASK-b0f279b3de88). With the cache off it asks where the
+            // repository is, so the trace is shown to be on.
+            let ceiling = scratch::dir("update-no-ceiling").into_os_string();
+            let run = ank_as(
+                Path::new(ANK),
+                &tree,
+                &bare.to_string_lossy(),
+                &[verb],
+                &[("GIT_CEILING_DIRECTORIES", ceiling)],
+            );
+            assert_eq!(run.code(), Some(0), "{verb}: {}", run.stderr());
+            gits = run.gits();
+        }
         assert!(
             !gits.is_empty(),
             "{verb} left no trace, so the count below would prove nothing"

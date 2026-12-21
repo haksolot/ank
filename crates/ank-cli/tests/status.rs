@@ -790,10 +790,13 @@ fn status_asks_git_no_question_twice_and_reads_the_plane_in_one_batch() {
         0,
         "where the repository is, is kept: {started:#?}"
     );
+    // Enumerated from the ref files, in this process: no git at all
+    // (TASK-b0f279b3de88). That git is asked once when the layout is one ank
+    // does not read is counted in `refs_direct`.
     assert_eq!(
         count(&|a| a.starts_with("for-each-ref") && a.contains("refs/ank/")),
-        1,
-        "the namespace is enumerated once: {started:#?}"
+        0,
+        "the namespace is enumerated in this process: {started:#?}"
     );
     // One batch for the records, never one process per ref: `cat-file -p <sha>`
     // is the shape of the read this replaces, and `rev-parse --verify` of a
@@ -921,10 +924,12 @@ fn the_reading_verbs_start_the_same_git_over_five_hundred_proof_refs_as_over_non
         let (bare, _) = none.git_processes(verb);
         let (loaded, _) = many.git_processes(verb);
         let count = |p: &dyn Fn(&str) -> bool| loaded.iter().filter(|a| p(a)).count();
+        // The enumeration itself reads the ref files and starts no git
+        // (TASK-b0f279b3de88); the batch is what is left to count.
         assert_eq!(
             count(&|a| a.starts_with("for-each-ref") && a.contains("refs/ank/")),
-            reads,
-            "{verb:?} enumerates the namespace {reads} time(s): {loaded:#?}"
+            0,
+            "{verb:?} enumerates the namespace through git: {loaded:#?}"
         );
         assert_eq!(
             count(&|a| a == "cat-file --batch"),
@@ -1842,8 +1847,9 @@ fn check_judges_the_archive_against_head_in_the_processes_it_already_starts() {
         "whether HEAD resolves is the batch's answer: {started:#?}"
     );
     // 14 warm: the version and the directories are kept in
-    // `<git dir>/ank/git-cache` (TASK-032a158c2010).
-    assert_eq!(started.len(), 14, "check: the git processes {started:#?}");
+    // `<git dir>/ank/git-cache` (TASK-032a158c2010). 11: `refs/ank/`, `HEAD`
+    // and the default branch's tip read from the ref files (TASK-b0f279b3de88).
+    assert_eq!(started.len(), 11, "check: the git processes {started:#?}");
 }
 
 /// An archived file altered and another deleted in the work tree are judged as
