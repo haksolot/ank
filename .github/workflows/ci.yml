@@ -366,9 +366,16 @@ jobs:
   # never a CI job (ADR-9e7cf2255bb7). The tests lay fixtures out with `ank init`
   # and judge them with `ank check`, so they take the binary the test job built
   # rather than compiling a second one.
+  #
+  # On a push to main only (TASK-c897b792b2aa). It needs [test], so on a pull
+  # request it started after the slowest leg and added about 80 s to every one
+  # (PR 918: 1435 s to 1353 s; PR 853: 428 s to 349 s), and in 2608 ci runs it
+  # never failed. It is no required check, so skipping it holds no pull request;
+  # a red bench shows on main's own run, after the merge.
   bench:
     name: bench / ubuntu-latest
     needs: [test]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
     steps:

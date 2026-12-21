@@ -261,3 +261,11 @@ the attestations a pipeline wrote.
 
 This repository's own pipeline does all of the above in its `attest` job, and
 [CI jobs and required checks](ci-jobs.md) maps it.
+
+Two of its jobs skip some pull requests. `bench / ubuntu-latest`, the agent
+bench's own tests, runs on a push to `main` only, so a red bench shows on the
+run of `main` that follows the merge, and only someone who watches that run
+sees it. `install.yml` skips a pull request whose changes all sit under
+`.ank/`, and runs on every other pull request and on every push to `main`.
+Neither job is one of the checks the ruleset requires, so a pull request that
+skips them can still merge.

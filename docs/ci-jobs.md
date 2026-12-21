@@ -1,7 +1,8 @@
 # CI jobs and required checks
 
-Four workflows run on this repository. Three of them run on every pull request
-and on every push to `main`; the fourth runs on a tag.
+Four workflows run on this repository. Three of them run on every push to
+`main` and on pull requests: `ci.yml` and `docs.yml` on every one, `install.yml`
+on every one that changes something outside `.ank/`. The fourth runs on a tag.
 
 ## The required checks
 
@@ -44,6 +45,10 @@ says which anchors that still protects.
   the test. Read it as a hang, a test waiting on something that will never come,
   rather than as a slow runner, and look at that test on that platform before
   rerunning the job.
+- **`bench / ubuntu-latest`** runs the agent bench's own tests, `python3 -m
+  unittest` over `bench/`, with the binary the Linux leg built. It runs on a
+  push to `main` only, so a red bench shows on the run of `main` that follows
+  the merge. The ruleset requires nothing of it.
 - **`attest / ubuntu-latest`** runs on a push to `main` only, after the matrix.
   It anchors every task `check` reports as `done with no test proof` to this
   run, with `ank attest --proof test:<run-id> --detached`, and it is the only
@@ -93,7 +98,10 @@ Tests `install.sh` and `install.ps1` against the published release, on the
 platforms each claims to install, including `macos-15-intel`, which no other
 workflow carries. It asserts the two things neither installer may ever do:
 unpack an archive whose hash does not match, and end in silence on a platform it
-has no archive for. It reads the release page and writes nothing.
+has no archive for. It reads the release page and writes nothing. A pull
+request whose changes all sit under `.ank/` skips it, through `paths-ignore` on
+the trigger: a corpus change reaches neither installer, and none of its checks
+is required, so the skip leaves no required check pending.
 
 ## release.yml
 
