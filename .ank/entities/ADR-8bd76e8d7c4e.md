@@ -5,7 +5,7 @@ slug: a-terminal-reader-is-the-cli-s-own-presentation
 title: A terminal reader is the CLI's own presentation, and it lives here
 created: 2026-08-24T22:00:38Z
 author: claude-code/opus-5+planning
-status: accepted
+status: superseded
 scope:
   - crates/ank-cli/**
   - docs/**
@@ -21,7 +21,7 @@ verified:
   - by: haksolot@vmi3223161
     at: 2026-08-24T22:26:38Z
 schema: 4
-version: 4
+version: 5
 ---
 
 ADR-894defc26f3d expelled the reader from this repository, and gave three

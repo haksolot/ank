@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ank-cli"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "ank-contract",
  "ank-core",
@@ -32,7 +32,7 @@ version = "0.3.0"
 
 [[package]]
 name = "ank-core"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "globset",
  "hex",

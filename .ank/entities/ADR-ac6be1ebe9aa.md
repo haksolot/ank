@@ -5,7 +5,7 @@ slug: the-reader-is-a-dashboard-the-listings-beside-th
 title: "The reader is a dashboard: the listings beside the detail, the work in progress on the frame, and the keys always shown"
 created: 2026-10-09T12:19:09Z
 author: clausse@macbook-air-de-clausse
-status: accepted
+status: superseded
 scope:
   - crates/ank-tui/**
 constraint: |
@@ -32,7 +32,7 @@ verified:
   - by: haksolot@vmi3223161
     at: 2026-10-16T07:13:40Z
 schema: 4
-version: 2
+version: 3
 ---
 
 ADR-559eebf5c6f5 took the panels away, and its argument was sound for the
