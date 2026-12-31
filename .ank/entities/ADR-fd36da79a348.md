@@ -10,10 +10,10 @@ scope:
   - crates/ank-contract/src/verbs.rs
   - docs/multi-agent.md
 constraint: |
-  ank land brings finished tasks into an integration branch, in blocked_by order, each landed commit naming its task. The size of a batch, how long it waits, what happens when it fails and whether a correction task is filed are settings under land:. A verifier declared when: batch does not run at done: the task closes owing it, every surface that shows the task says so, and it runs once on the merged batch. When a batch fails, the default is to search it for the merges that make it fail, keep them out, land the rest, and file one correction task for each task kept out; rejecting the whole batch or stopping for a person are the other two. A finished task is never reopened, and a conflict is treated the same way. A verifier that fails and then passes on the same content is reported as unstable and accuses nobody. land.pull_request is batch, task or none, and its text is drawn from the corpus: tasks, criteria, proofs, what was not verified, questions. A forge is reached only by the runtime, through a command the repository configures, and no corpus verb reads one.
+  ank land brings finished tasks into an integration branch, in blocked_by order, each landed commit naming its task. By default a batch closes when land.batch tasks are ready, 5, or sooner when a waiting task needs one of them, or when nothing else can run; 1 lands each task alone and 0 lands all at the end. How long a batch waits, what happens when it fails and whether a correction task is filed are settings under land: too. A verifier declared when: batch does not run at done: the task closes owing it, every surface that shows the task says so, and it runs once on the merged batch. When a batch fails, the default is to search it for the merges that make it fail, keep them out, land the rest, and file one correction task for each task kept out; rejecting the whole batch or stopping for a person are the other two. A finished task is never reopened, and a conflict is treated the same way. A verifier that fails and then passes on the same content is reported as unstable and accuses nobody. land.pull_request is mandate by default, one for the whole run, or batch, task or none; it is opened only where the publish level allows it, and its text is drawn from the corpus: tasks, criteria, proofs, what was not verified, questions. A forge is reached only by the runtime, through a command the repository configures, and no corpus verb reads one.
 amends: [ADR-9412e24fb60e]
 schema: 4
-version: 3
+version: 5
 ---
 
 Sean asked on 2026-12-30 to rethink merges, pull requests and CI in favour of ank, for cost and cycle time.
@@ -41,3 +41,9 @@ ADR-9412e24fb60e says that no verb reads a forge. That stays for who may ratify 
 ## Settings
 
 Revised on 2026-12-30 under ADR-042465966555, before ratification: what was a rule here is now a default, and the reasons above are the reasons for the default.
+
+## Batches of five and one pull request, chosen with Sean on 2026-12-30
+
+Three rhythms were compared: test after each task, once at the end, or by small batches. He chose batches of five. One task at a time pays a full suite for each; all at the end finds a break when twenty tasks are mixed. A batch also closes early when a waiting task needs one of its members, so that size never holds work back.
+
+He chose one pull request for a whole run, so that the forge's CI runs once. The cost is a larger diff to read, which its text, ordered by task, is meant to ease. Five is a judgement and was not measured.
