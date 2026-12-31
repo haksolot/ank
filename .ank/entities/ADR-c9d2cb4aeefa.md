@@ -5,15 +5,20 @@ slug: workers-run-in-numbered-slots-that-keep-their-ca
 title: Workers run in numbered slots that keep their caches between tasks, and every part of it is a setting
 created: 2026-12-30T19:18:34Z
 author: claude-code/opus-5.6+plan
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/src/git.rs
   - crates/ank-cli/src/config.rs
   - crates/ank-contract/src/verbs.rs
 constraint: |
   A worker runs in a slot: a numbered worktree the runtime keeps and gives to one task at a time. Between two tasks the sources are brought to the new base and whatever git does not track is removed, except the paths slots.keep names. By default there are as many slots as workers, a slot outlives its mandate, and the caches kept are bounded in total by slots.max_size, 10 GB, the least recently used going first and never one in use. slots.mode is reuse by default, fresh for a new worktree per task, or shared to give every worker one build directory, whose cost ank states. A slot passes its number to what runs in it, and slots.env builds variables from it, so that ports, databases and caches are told apart or shared by configuration. ank names no language, build tool or cache in its code: what to keep, what to prepare and which shared cache to use are entries of the configuration, with examples in the documentation. Runs marked heavy take turns on the machine, one at a time by default. An agent commits in its own slot; what it leaves uncommitted is recorded before the slot is given again, and is never discarded. By default the verification of a batch runs in a slot no agent writes to, and uses no cache an agent can write.
+ratified: b1bee5d04739
+anchor: 51a04c80d86e2299342537f040d766e68148375c
+verified:
+  - by: claude-code/opus-5.6+plan
+    at: 2026-12-31T10:16:27Z
 schema: 4
-version: 1
+version: 2
 ---
 
 Decided with Sean on 2026-12-30. He raised that a worktree per agent can cost more in caches than it brings, and asked that users keep the choice.

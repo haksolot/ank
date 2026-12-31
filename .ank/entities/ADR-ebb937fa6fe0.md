@@ -5,7 +5,7 @@ slug: a-verifier-result-belongs-to-the-content-it-read
 title: "A verifier result belongs to the content it read: it is signed, it travels, and CI runs only what no trusted machine has passed"
 created: 2026-12-30T18:11:02Z
 author: claude-code/opus-5.6+plan
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/src/verify.rs
   - crates/ank-cli/src/done.rs
@@ -13,8 +13,13 @@ scope:
 constraint: |
   A verifier pass is keyed by the verifier's definition hash, the digest of the inputs it read and the platform it ran on, and by nothing about a commit, a branch or a pull request, so it counts wherever the same key is met. It leaves its machine only as an attestation signed by a machine key, carried under refs/ank/, and only for a run the runtime made itself on an integrated batch, never one a worker made. It is reused elsewhere when proof.trust names that machine; by default a machine trusts itself alone. CI is one executor among others: it asks ank which declared verifiers have no accepted pass for the content and the platform at hand, runs those, and signs what it ran. proof.always_ci names verifiers CI runs whatever was attested. proof.full_run sets when everything runs with nothing reused: where a foreign machine is trusted, every day and before every release by default. A full run that fails on the default branch is searched for the batch at fault and files a correction task. A failure is never recorded or reused as a pass, a verifier without inputs is keyed on the whole tree, and a reused pass always names the machine and run it came from.
 amends: [ADR-7224dea611c1, ADR-a2faf59f6ce0]
+ratified: 09643456a25d
+anchor: fa6434540405ea3a12f457c5f42ac726d89ecfec
+verified:
+  - by: claude-code/opus-5.6+plan
+    at: 2026-12-31T10:16:03Z
 schema: 4
-version: 3
+version: 4
 ---
 
 Sean asked on 2026-12-30 to rethink CI for cost and cycle time. This is where most of the time is.

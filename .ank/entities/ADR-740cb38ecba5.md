@@ -5,15 +5,20 @@ slug: git-stays-the-store-and-the-transport-and-the-ru
 title: git stays the store and the transport, and the runtime handles branches, worktrees and merges so that nobody has to
 created: 2026-12-30T18:10:59Z
 author: claude-code/opus-5.6+plan
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/src/git.rs
   - crates/ank-contract/src/verbs.rs
 constraint: |
   git is the only store and the only transport: ank defines no version control of its own, a repository worked by ank is an ordinary git repository that any git client reads and continues, and the git binary is called, never a library. Corpus verbs still commit nothing. By default an agent commits in its own worktree and the runtime does the rest: it may create commits, branches and worktrees, one branch per task, cut from the integration branch, in the slot ADR-c9d2cb4aeefa gives; the branch name and the place of worktrees are settings, task/<id> and outside the repository by default. land.method is merge by default, or squash or rebase; under these two the landed commit names the commits it stands for, and ank says when a proof or an anchor names a commit that history no longer holds. No published branch is ever forced. A merge is first computed without a working tree by git merge-tree --write-tree, and one that conflicts moves no branch and becomes work. Each runtime operation records, under the git common directory, the refs it moved with their values before and after, and can be undone while nothing it moved was published. The runtime may call merge-tree, commit-tree, write-tree and worktree, and needs git 2.38; the corpus layer keeps ADR-9307e5d214a7 as it is.
 amends: [ADR-4e7c25b1f639, ADR-9307e5d214a7]
+ratified: abc41e0b6809
+anchor: c0230a2be7443c8d819e05358a09cb672920d009
+verified:
+  - by: claude-code/opus-5.6+plan
+    at: 2026-12-31T10:15:45Z
 schema: 4
-version: 4
+version: 5
 ---
 
 Sean asked on 2026-12-30 to rethink versioning while staying compatible with git.

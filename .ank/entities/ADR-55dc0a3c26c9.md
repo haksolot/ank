@@ -5,7 +5,7 @@ slug: a-person-s-key-decides-and-a-machine-s-key-signs
 title: A person's key decides and a machine's key signs work, and neither can stand for the other
 created: 2026-12-30T18:11:00Z
 author: claude-code/opus-5.6+plan
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/src/identity.rs
   - crates/ank-cli/src/human.rs
@@ -13,8 +13,13 @@ scope:
 constraint: |
   Two kinds of key exist. A person's key, under signers:, ratifies, rejects and signs mandates. A machine's keys, under machines: in config.yml, sign what the runtime produces, and there are two: a work key for the commits of its workers and its merges, and a proof key for its attestations; each is declared and retired apart, and neither is accepted for the other's use. accept, reject and a mandate refuse a machine key, one key cannot be declared for two uses, and check faults a decision signed by a machine key. runtime.sign is machine by default; person uses the person's own git signing and off signs no work, each being that person's choice, shown by ank status and by the report. ank creates them as ed25519 SSH keys, per machine and user, kept in the reader's own configuration and never in a repository, without a passphrase unless one is asked for. Declaring and retiring one is a person's act, by date as for signers:. A worker's commits are signed through the runtime, and no private key is given to the worker's environment. The runtime assigns each worker its identity, a typed one, and each commit names its task and that identity.
 amends: [ADR-5c6db7a161b8]
+ratified: 4e30d47d1393
+anchor: 8a12c6c50eaa9806290c4b05ce5d1d13d636e109
+verified:
+  - by: claude-code/opus-5.6+plan
+    at: 2026-12-31T10:15:51Z
 schema: 4
-version: 5
+version: 6
 ---
 
 Decided with Sean on 2026-12-30: a key dedicated to agents. A person's passphrase expires in the middle of a run and blocks every commit after it.

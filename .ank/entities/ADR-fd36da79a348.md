@@ -5,15 +5,20 @@ slug: finished-work-is-integrated-in-batches-a-failing
 title: Finished work is integrated in batches, a failing batch names its culprit, and a pull request is one view of a batch
 created: 2026-12-30T18:11:01Z
 author: claude-code/opus-5.6+plan
-status: proposed
+status: accepted
 scope:
   - crates/ank-contract/src/verbs.rs
   - docs/multi-agent.md
 constraint: |
   ank land brings finished tasks into an integration branch, in blocked_by order, each landed commit naming its task. By default a batch closes when land.batch tasks are ready, 5, or sooner when a waiting task needs one of them, or when nothing else can run; 1 lands each task alone and 0 lands all at the end. How long a batch waits, what happens when it fails and whether a correction task is filed are settings under land: too. A verifier declared when: batch does not run at done: the task closes owing it, every surface that shows the task says so, and it runs once on the merged batch. When a batch fails, the default is to search it for the merges that make it fail, keep them out, land the rest, and file one correction task for each task kept out; rejecting the whole batch or stopping for a person are the other two. A finished task is never reopened, and a conflict is treated the same way. A verifier that fails and then passes on the same content is reported as unstable and accuses nobody. land.pull_request is mandate by default, one for the whole run, or batch, task or none; it is opened only where the publish level allows it, and its text is drawn from the corpus: tasks, criteria, proofs, what was not verified, questions. A forge is reached only by the runtime, through a command the repository configures, and no corpus verb reads one.
 amends: [ADR-9412e24fb60e]
+ratified: 16eeee89708e
+anchor: 46c5200707de94c50fe52f20f721ca3cb83584cb
+verified:
+  - by: claude-code/opus-5.6+plan
+    at: 2026-12-31T10:15:57Z
 schema: 4
-version: 5
+version: 6
 ---
 
 Sean asked on 2026-12-30 to rethink merges, pull requests and CI in favour of ank, for cost and cycle time.

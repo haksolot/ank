@@ -5,14 +5,19 @@ slug: unattended-work-runs-under-a-mandate-a-person-si
 title: "Unattended work runs under a mandate a person signed: tasks, a perimeter and limits, inside which an orchestrator decides"
 created: 2026-12-30T18:10:57Z
 author: claude-code/opus-5.6+plan
-status: proposed
+status: accepted
 scope:
   - crates/ank-cli/src/human.rs
   - crates/ank-contract/src/verbs.rs
 constraint: |
   By default the runtime launches a task without a person present only under a mandate: a signed tag object at refs/ank/mandate/<id> naming tasks by id and criterion hash, the perimeter other work may touch, and the limits it sets apart from the configured ones. A worker reports what it finds and starts nothing. The orchestrator, an agent the runtime runs under an identity of its own, decides what follows: with autonomy.discovered at orchestrator, the default, it may write and launch tasks inside the perimeter and the limits, each recorded as added, by whom, from which finding and why; corrections allows only those of a failed batch, and none allows nothing. The identity that wrote the criterion of an added task does not execute it. Without a running orchestrator, corrections applies. A task whose criterion changed since the signature is out. autonomy.mandate: off, a person's choice, lets any ready task run within the configured limits. No agent signs or widens a mandate, and the runtime ratifies nothing. A limit reached stops what exceeds it and says so. publish, local by default, governs branches of code alone. A question for a person waits, blocks only what depends on it, and is never settled by silence. A run ends with a report.
+ratified: dfbd6ff7fc8e
+anchor: e554085d9f1307be48eaffbdeecf2cf0ec84ec4d
+verified:
+  - by: claude-code/opus-5.6+plan
+    at: 2026-12-31T10:15:32Z
 schema: 4
-version: 5
+version: 6
 ---
 
 Decided with Sean on 2026-12-30: the person approves a closed list of tasks before the night, and the runtime starts nothing else.
